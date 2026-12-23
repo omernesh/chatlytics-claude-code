@@ -24,6 +24,7 @@ problems from auth problems.
 | `the server has no stream route (HTTP 404/426)` | The server at `CHATLYTICS_API_URL` does not offer the bot stream, so no messages can be received | Check `CHATLYTICS_API_URL` (default `https://node.chatlytics.ai`). The plugin retries by itself. |
 | Warning: `CHATLYTICS_TRANSPORT=longpoll` | The server retired long-poll | Remove the setting. The bot stream is already being used. |
 | `chatlytics_health` shows `inbound.transport: stopped` | Token rejected on the stream (4401/4403/401/403), or the server has no stream route | For a rejected token, fix `CHATLYTICS_BOT_TOKEN` (or resume the bot) and restart Claude Code. For no stream route, see above. |
+| `stream rejected the bot token …` from the inbox listener | Token rejected, or the bot is paused. The listener has stopped and does not start again by itself | Fix the token or resume the bot, then restart the session or ask Claude to start the WhatsApp inbox again |
 | `⚠️ webhook_registered is not true` from `chatlytics_login` | WhatsApp session disconnected or never paired | app.chatlytics.ai → Sessions → re-scan the QR code from WhatsApp on your phone. |
 | `No WhatsApp contact, group, or channel found matching "X"` | Name resolution found nothing | Ask Claude to `chatlytics_search` for it — search is fuzzier than the send/read resolver. |
 | `Multiple matches for "X"` | Ambiguous name | The error lists up to 10 candidates with JIDs — retry with the exact JID. |

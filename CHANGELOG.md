@@ -8,6 +8,8 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
 
 ## [Unreleased]
 
+## [3.2.0] — 2026-12-23
+
 ### Added
 
 - **`chatlytics_daily_summary_history`** (chatlytics#2046): read the Daily
@@ -26,6 +28,15 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
   can be received until the stream returns. The plugin keeps retrying. The
   inbox listener reports it at once; if it is launched again and the stream is
   still missing, it waits and retries instead of exiting straight away.
+
+### Fixed
+
+- **The inbox listener says how to start it again.** After the server refuses the
+  bot (a wrong token, or a paused bot) the listener stops for the rest of the
+  session, even once the bot is resumed. Its error now says so: restart the
+  session, or ask Claude to start the WhatsApp inbox again. The session
+  instructions let Claude do that when you ask.
+- The listener reports the plugin version to the server (it still said 3.0.0).
 
 ## [3.1.1] — 2026-11-02
 

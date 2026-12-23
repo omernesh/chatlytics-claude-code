@@ -81,7 +81,7 @@ try {
     'Start the real-time inbox NOW and keep it running while this session is active:',
     `1. Launch a background task with ${SHELL}: node "${SCRIPT}" "" "${sessionId}"  (run_in_background).`,
     '2. When it completes, Read its output file — it prints one JSON line {lines, cursor, count}.',
-    '   If that line has an `error` field, tell the user the error once. If it says the server has no stream route, do step 4 (the script then waits and retries by itself; do not report the same error again). For any other error, stop: do NOT relaunch, it would only fail the same way.',
+    '   If that line has an `error` field, tell the user the error once. If it says the server has no stream route, do step 4 (the script then waits and retries by itself; do not report the same error again). For any other error, stop: do NOT relaunch by yourself, it would only fail the same way. Relaunch it (step 1) when the user asks you to start the inbox again.',
     '3. Print the inbound wrapped in a NOTICEABLE frame so it stands out from your other output, exactly like this (horizontal rule, the lines, horizontal rule):',
     '   ────────────────────────────────────────',
     '   📱 <each entry of `lines`, one per row, verbatim>',

@@ -142,7 +142,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // v3.0.0 stream path
 // ---------------------------------------------------------------------------
 
-const VERSION = '3.0.0';
+const VERSION = '3.2.0';
 // Coalesce a burst into one hand-off: print once the stream has been quiet for
 // QUIET_MS after the last new envelope (at most COALESCE_MAX_MS after the
 // first). A burst that fits the window is then handed off whole, so nothing is
@@ -300,7 +300,7 @@ async function main() {
     if (r.kind === 'delivered') return null; // already printed
     if (r.kind === 'deadline') break;
     if (r.kind === 'auth') {
-      return { lines: [], cursor, count: 0, error: `stream rejected the bot token (${r.detail}) — verify CHATLYTICS_BOT_TOKEN, or resume the bot at https://app.chatlytics.ai` };
+      return { lines: [], cursor, count: 0, error: `stream rejected the bot token (${r.detail}) — verify CHATLYTICS_BOT_TOKEN, or resume the bot at https://app.chatlytics.ai. The inbox listener has stopped and does not start again by itself: once that is fixed, restart the session or ask Claude to start the WhatsApp inbox again` };
     }
     if (r.kind === 'unavailable') {
       noRouteError = `the server has no stream route (HTTP ${r.status}), so no messages can be received`;

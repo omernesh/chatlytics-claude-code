@@ -853,13 +853,16 @@ describe("inbox daemon (wa-poll-once.bundle.mjs) over the stream", { skip: !exis
     }
   });
 
-  test("auth refusal is surfaced as an error line (no loop)", async () => {
-    const fake = await startFakeStreamServer({ refuse: () => ({ status: 401 }) });
+  // 401: bad token. 403: for example a paused bot. The listener ends for good on
+  // both, so the error has to say what starts it again.
+  for (const status of [401, 403]) test(`HTTP ${status} auth refusal is one error line that says how to start again (no loop)`, async () => {
+    const fake = await startFakeStreamServer({ refuse: () => ({ status }) });
     const home = mkdtempSync(join(tmpdir(), "cc3-daemon-"));
     try {
       const r = await runDaemon(fake, home);
       const j = JSON.parse(r.out);
       assert.match(j.error, /rejected the bot token/);
+      assert.match(j.error, /restart the session or ask Claude to start the WhatsApp inbox again/);
       assert.ok(!r.out.includes(TOKEN));
       assert.equal(fake.state.upgrades.length, 1);
     } finally {

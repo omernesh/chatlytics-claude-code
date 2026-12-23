@@ -4114,7 +4114,7 @@ async function resolveName(jid) {
 }
 var formatEnvelope2 = (env) => formatEnvelope(env, resolveName);
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-var VERSION = "3.0.0";
+var VERSION = "3.2.0";
 var QUIET_MS = 400;
 var COALESCE_MAX_MS = 2e3;
 var DAEMON_MAX_INFLIGHT = 64;
@@ -4274,7 +4274,7 @@ async function main() {
     if (r.kind === "delivered") return null;
     if (r.kind === "deadline") break;
     if (r.kind === "auth") {
-      return { lines: [], cursor, count: 0, error: `stream rejected the bot token (${r.detail}) \u2014 verify CHATLYTICS_BOT_TOKEN, or resume the bot at https://app.chatlytics.ai` };
+      return { lines: [], cursor, count: 0, error: `stream rejected the bot token (${r.detail}) \u2014 verify CHATLYTICS_BOT_TOKEN, or resume the bot at https://app.chatlytics.ai. The inbox listener has stopped and does not start again by itself: once that is fixed, restart the session or ask Claude to start the WhatsApp inbox again` };
     }
     if (r.kind === "unavailable") {
       noRouteError = `the server has no stream route (HTTP ${r.status}), so no messages can be received`;
