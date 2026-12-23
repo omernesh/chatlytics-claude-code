@@ -253,7 +253,7 @@ The plugin ships 11 MCP tools:
 | `chatlytics_daily_summary_history` | Read the Daily Summaries of the last 30 days (bot token required) |
 
 `chatlytics_send` and `chatlytics_read` accept either a JID
-(`972544329000@c.us`, `120363...@g.us`) or a contact/group name — names are
+(`15550100123@c.us`, `120363...@g.us`) or a contact/group name — names are
 auto-resolved. Ambiguous names return a picker listing candidates.
 
 Example asks:

@@ -25449,7 +25449,7 @@ function clampPollTimeout(value) {
   const n = typeof value === "number" && Number.isFinite(value) ? value : DEFAULT_POLL_TIMEOUT_MS;
   return Math.min(Math.max(MIN_POLL_TIMEOUT_MS, n), MAX_POLL_TIMEOUT_MS);
 }
-var server = new McpServer({ name: "chatlytics", version: "3.2.0" });
+var server = new McpServer({ name: "chatlytics", version: "3.2.1" });
 function looksLikeJid(s) {
   if (typeof s !== "string" || s.length === 0) return false;
   return /@(c\.us|g\.us|lid|newsletter)$/i.test(s);
@@ -25547,7 +25547,7 @@ if (allow("chatlytics_read")) {
     "chatlytics_read",
     "Read recent messages from a WhatsApp chat. Accepts a JID (preferred) or a contact/group name (auto-resolved via search; ambiguous names return a picker error).",
     {
-      chatId: external_exports.string().describe("Chat JID (e.g. 972544329000@c.us, 12036...@g.us) or a contact/group name to auto-resolve"),
+      chatId: external_exports.string().describe("Chat JID (e.g. 15550100123@c.us, 12036...@g.us) or a contact/group name to auto-resolve"),
       limit: external_exports.number().optional().default(10).describe("Number of messages to fetch (default 10)")
     },
     async ({ chatId, limit }) => {
@@ -25771,7 +25771,7 @@ if (allow("chatlytics_dispatch")) {
 }
 var TRANSPORT = parseTransport(process.env.CHATLYTICS_TRANSPORT, (m) => console.error(`[chatlytics-mcp] ${m}`));
 var STREAM_BUFFER_MAX = Number(process.env.CHATLYTICS_STREAM_BUFFER) || DEFAULT_BUFFER_MAX;
-var PLUGIN_VERSION = "3.2.0";
+var PLUGIN_VERSION = "3.2.1";
 var STREAM_SETTLE_MS = 1e4;
 var STREAM_FAILING_REPORT_MS = 6e4;
 var inbox = AUTH_MODE === "bot_token" ? new StreamInbox({

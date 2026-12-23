@@ -183,8 +183,8 @@ function makeMockServer({
           }
           const body = pairingsResponse ?? {
             pairings: [
-              { entity_jid: "120363421825201386@g.us", entity_type: "group" },
-              { entity_jid: "972544329000@c.us", entity_type: "contact" },
+              { entity_jid: "120363000000000001@g.us", entity_type: "group" },
+              { entity_jid: "15550100123@c.us", entity_type: "contact" },
             ],
           };
           response.end(JSON.stringify(body));
@@ -551,7 +551,7 @@ async function assertBotMeFailOpen() {
 async function assertPollToolEnvelope() {
   const fake = await startFakeStreamServer();
   const BOT_TOKEN = "sk_bot_POLL_ENV_TOKEN_42";
-  fake.enqueue({ seq: 1, from: "972544329000@c.us", text: "hi" });
+  fake.enqueue({ seq: 1, from: "15550100123@c.us", text: "hi" });
 
   try {
     const result = await driveBundle({
@@ -648,7 +648,7 @@ async function assertSendUnifiedApiKeyMode() {
         name: "chatlytics_send",
         // JID input so resolveChatId returns immediately (no /actions search hop).
         // Pass session per-call (the only supported path for api_key mode in v2.7.6+).
-        arguments: { to: "972544329000@c.us", text: "hello unified", session: "sess_default" },
+        arguments: { to: "15550100123@c.us", text: "hello unified", session: "sess_default" },
       },
       postCallWaitMs: 1200,
     });
@@ -668,8 +668,8 @@ async function assertSendUnifiedApiKeyMode() {
     }
     let parsed;
     try { parsed = JSON.parse(sendReq.body); } catch { fail(`send-unified: /send body not JSON. raw=${sendReq.body}`); }
-    if (parsed.chatId !== "972544329000@c.us") {
-      fail(`send-unified: /send body chatId expected '972544329000@c.us', got '${parsed.chatId}'`);
+    if (parsed.chatId !== "15550100123@c.us") {
+      fail(`send-unified: /send body chatId expected '15550100123@c.us', got '${parsed.chatId}'`);
     }
     if (parsed.text !== "hello unified") {
       fail(`send-unified: /send body text expected 'hello unified', got '${parsed.text}'`);
@@ -714,7 +714,7 @@ async function assertSendApiKeyNoSessionSurfacesError() {
       customToolCall: {
         name: "chatlytics_send",
         // JID input so resolveChatId returns immediately (no /actions search hop).
-        arguments: { to: "972544329000@c.us", text: "no session here" },
+        arguments: { to: "15550100123@c.us", text: "no session here" },
       },
       postCallWaitMs: 1200,
     });
@@ -879,8 +879,8 @@ async function assertLoginSurfacesBotIdentity() {
     pairingsStatus: 200,
     pairingsResponse: {
       pairings: [
-        { entity_jid: "120363421825201386@g.us", entity_type: "group" },
-        { entity_jid: "972544329000@c.us", entity_type: "contact" },
+        { entity_jid: "120363000000000001@g.us", entity_type: "group" },
+        { entity_jid: "15550100123@c.us", entity_type: "contact" },
       ],
     },
   });
@@ -923,8 +923,8 @@ async function assertLoginSurfacesBotIdentity() {
     if (!text.includes("cafebabe")) fail(`login-identity: response missing fp 'cafebabe'. text=${text.slice(0, 600)}`);
     if (!text.includes("3cf11776_logan")) fail(`login-identity: response missing session_id. text=${text.slice(0, 600)}`);
     if (!text.includes("yes")) fail(`login-identity: response missing is_default:yes. text=${text.slice(0, 600)}`);
-    if (!text.includes("120363421825201386@g.us")) fail(`login-identity: response missing group pairing JID. text=${text.slice(0, 600)}`);
-    if (!text.includes("972544329000@c.us")) fail(`login-identity: response missing contact pairing JID. text=${text.slice(0, 600)}`);
+    if (!text.includes("120363000000000001@g.us")) fail(`login-identity: response missing group pairing JID. text=${text.slice(0, 600)}`);
+    if (!text.includes("15550100123@c.us")) fail(`login-identity: response missing contact pairing JID. text=${text.slice(0, 600)}`);
     // INV-02: raw token MUST NOT appear in the tool response text
     if (text.includes(BOT_TOKEN)) fail("login-identity: INV-02 violation — raw BOT_TOKEN appeared in tool response text");
 

@@ -8,6 +8,14 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
 
 ## [Unreleased]
 
+## [3.2.1] — 2026-12-23
+
+### Changed
+
+- Examples in the docs, skills and tool descriptions use made-up phone numbers.
+- npm gets every release from now on. Versions up to 2.7.5 on npm can no longer
+  receive messages, because the server retired the long-poll they use: update.
+
 ## [3.2.0] — 2026-12-23
 
 ### Added

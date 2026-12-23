@@ -47,7 +47,7 @@ need to set it. Just set `CHATLYTICS_BOT_TOKEN` for the standard setup.
 
 Use `chatlytics_send` with the recipient's name or phone number:
 - By name: `chatlytics_send(to: "Omer", text: "Hello!")`
-- By phone: `chatlytics_send(to: "972544329000", text: "Hello!")`
+- By phone: `chatlytics_send(to: "15550100123", text: "Hello!")`
 - To group: `chatlytics_send(to: "Team Chat", text: "Meeting at 3pm")`
 
 The system resolves names to WhatsApp IDs automatically.
@@ -81,7 +81,7 @@ Workflow:
 Examples:
 
 - "Create a WhatsApp group called 'Beta Testers' with these contacts":
-  `chatlytics_dispatch(action: "createGroup", parameters: { name: "Beta Testers", participants: ["972544329000@c.us", "..."] })`
+  `chatlytics_dispatch(action: "createGroup", parameters: { name: "Beta Testers", participants: ["15550100123@c.us", "..."] })`
 
 - "Send a poll to the team chat with 3 options":
   `chatlytics_dispatch(action: "sendPoll", target: "Team Chat", parameters: { poll: { name: "Lunch?", options: ["Pizza", "Sushi", "Salad"], multipleAnswers: false } })`

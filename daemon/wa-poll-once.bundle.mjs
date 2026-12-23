@@ -4114,7 +4114,7 @@ async function resolveName(jid) {
 }
 var formatEnvelope2 = (env) => formatEnvelope(env, resolveName);
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-var VERSION = "3.2.0";
+var VERSION = "3.2.1";
 var QUIET_MS = 400;
 var COALESCE_MAX_MS = 2e3;
 var DAEMON_MAX_INFLIGHT = 64;
