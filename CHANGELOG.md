@@ -8,6 +8,18 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
 
 ## [Unreleased]
 
+### Removed
+
+- **Long-poll.** The server retired it, so the plugin no longer calls it.
+  Messages arrive over the bot stream only. `chatlytics_poll` keeps its
+  arguments and its `{ envelopes, cursor }` result.
+- `CHATLYTICS_TRANSPORT=longpoll` now prints a warning and uses the stream.
+  Remove the setting.
+- A server without the stream (404/426) is now reported as an error: nothing
+  can be received until the stream returns. The plugin keeps retrying. The
+  inbox listener reports it at once; if it is launched again and the stream is
+  still missing, it waits and retries instead of exiting straight away.
+
 ## [3.1.1] — 2026-11-02
 
 ### Fixed

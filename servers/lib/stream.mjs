@@ -40,9 +40,7 @@ export const BACKOFF_BASE_MS = 500;
 /** 4409 (another consumer took the socket): long escalating backoff. */
 export const SUPERSEDED_BACKOFF_MS = 60_000;
 export const SUPERSEDED_BACKOFF_CAP_MS = 300_000;
-/** Fallback (404/426) re-probe cadence, `transport: auto`. */
-export const STREAM_REPROBE_MS = 600_000;
-/** `transport: stream` against a server with no stream route: retry cadence. */
+/** Server with no stream route (404/426): retry cadence. */
 export const STREAM_FORCED_RETRY_MS = 60_000;
 /** 4401/4403/401/403: the bot is stopped; slow re-check (bot resumed?). */
 export const STREAM_AUTH_RETRY_MS = 300_000;
@@ -63,22 +61,26 @@ export const CLOSE_SLOW_CONSUMER = 4408;
 export const CLOSE_SUPERSEDED = 4409;
 
 /**
- * Handshake statuses that mean "this server has no stream route" — the ONLY
- * answers that make `transport: auto` fall back to long-poll. 404 is the
+ * Handshake statuses that mean "this server has no stream route": nothing can
+ * be received until it returns. 404 is the
  * server's flag-off answer (byte-identical to a missing route); 426 is an old
  * server that predates the subprotocol. Everything else (503/429/409/5xx/
  * transport error) is transient: back off and retry the stream.
  */
 export const UNAVAILABLE_STATUSES = new Set([404, 426]);
 
-export const TRANSPORTS = new Set(["auto", "stream", "longpoll"]);
+export const TRANSPORTS = new Set(["auto", "stream"]);
 
 /** Normalize a configured transport; unknown values (incl. an unexpanded `${…}`) → auto. */
 export function parseTransport(raw, warn = () => {}) {
   const v = String(raw ?? "").trim().toLowerCase();
   if (!v) return "auto";
   if (TRANSPORTS.has(v)) return v;
-  warn(`transport ${JSON.stringify(String(raw).slice(0, 40))} is not one of auto/stream/longpoll — using 'auto'`);
+  if (v === "longpoll") {
+    warn("CHATLYTICS_TRANSPORT=longpoll: the server has retired long-poll, so the bot stream is used instead — remove this setting");
+    return "auto";
+  }
+  warn(`transport ${JSON.stringify(String(raw).slice(0, 40))} is not one of auto/stream — using 'auto'`);
   return "auto";
 }
 

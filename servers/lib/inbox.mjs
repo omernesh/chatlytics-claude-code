@@ -11,9 +11,7 @@
 //   the next tick). Until then it stays unacked server-side, so if this
 //   process dies with envelopes in the buffer the server redelivers them to
 //   the next consumer — nothing held only in this process's memory can be
-//   lost. This is the long-poll contract the plugin had (the server deleted
-//   nothing until the client acked a cursor it had already received) and
-//   design doc §9 ("acks once the tool result has been returned").
+//   lost. See design doc §9 ("acks once the tool result has been returned").
 //
 // BUFFER BOUND — enforced by the SERVER, not by spilling:
 //   We send `ready.max_inflight = bufferMax`. The server never has more than
@@ -35,8 +33,8 @@
 // delivery_count+1, and the server dead-letters at 3 attempts.
 //
 // Control envelopes: `ready.caps` is [] — this plugin has never handled
-// `kind: "control"` envelopes (long-poll never sent `caps=control`), so the
-// server keeps discarding them for this consumer, unchanged.
+// `kind: "control"` envelopes, so the server keeps discarding them for this
+// consumer, unchanged.
 
 import {
   CLOSE_SLOW_CONSUMER,
@@ -46,7 +44,6 @@ import {
   MAX_INFLIGHT_CEIL,
   STREAM_AUTH_RETRY_MS,
   STREAM_FORCED_RETRY_MS,
-  STREAM_REPROBE_MS,
   reconnectDelay,
   runStreamOnce,
 } from "./stream.mjs";
@@ -64,7 +61,6 @@ export class StreamInbox {
     transport = "auto",
     bufferMax = DEFAULT_BUFFER_MAX,
     idleMs = DEFAULT_IDLE_MS,
-    reprobeMs = STREAM_REPROBE_MS,
     forcedRetryMs = STREAM_FORCED_RETRY_MS,
     authRetryMs = STREAM_AUTH_RETRY_MS,
     idleCheckMs = 30_000,
@@ -81,7 +77,6 @@ export class StreamInbox {
     this.bufferMax = Math.max(1, Math.min(MAX_INFLIGHT_CEIL, Math.floor(bufferMax) || DEFAULT_BUFFER_MAX));
     this.maxInflight = this.bufferMax;
     this.idleMs = idleMs;
-    this.reprobeMs = reprobeMs;
     this.forcedRetryMs = forcedRetryMs;
     this.authRetryMs = authRetryMs;
     this.idleCheckMs = idleCheckMs;
@@ -103,12 +98,14 @@ export class StreamInbox {
     this._conn = null;
     this._connId = null;
 
-    this.transport = transport === "longpoll" ? "longpoll" : "idle";
-    this.detail = transport === "longpoll" ? "configured (transport: longpoll)" : "not started (opens on the first chatlytics_poll)";
+    this.transport = "idle";
+    this.detail = "not started (opens on the first chatlytics_poll)";
     this.since = now();
     this.lastError = null;
     this.failingSince = null;
     this.authRejected = false;
+    /** "No stream route" already logged for the current episode. */
+    this._noRouteLogged = false;
 
     this._running = false;
     this._stopped = false;
@@ -148,7 +145,7 @@ export class StreamInbox {
 
   /** True once the first attempt has an answer (or there is nothing to wait for). */
   get settled() {
-    return this.transport === "stream" || this.transport === "longpoll" || this.transport === "stopped" || (this.transport === "starting" && this.lastError != null);
+    return this.transport === "stream" || this.transport === "stopped" || (this.transport === "starting" && this.lastError != null);
   }
 
   // --------------------------------------------------------------- control
@@ -157,7 +154,7 @@ export class StreamInbox {
   touch(hintCursor) {
     this._lastActivity = this._now();
     if (!this.position && typeof hintCursor === "string" && hintCursor) this._hintCursor = hintCursor;
-    if (this.configured === "longpoll" || this._stopped) return;
+    if (this._stopped) return;
     if (!this._running) this._start();
   }
 
@@ -313,7 +310,7 @@ export class StreamInbox {
   }
 
   waitForEnvelopes(ms) {
-    return this.waitFor(() => this.hasDeliverable() || this.transport === "longpoll" || this.transport === "stopped", ms);
+    return this.waitFor(() => this.hasDeliverable() || this.transport === "stopped", ms);
   }
 
   /**
@@ -346,7 +343,6 @@ export class StreamInbox {
     let attempt = 0;
     let supersededStreak = 0;
     let lastFailureClass = null;
-    let fallbackLogged = false;
     while (this._keepRunning()) {
       this._ac = new AbortController();
       const outcome = await this._runOnce({
@@ -366,6 +362,7 @@ export class StreamInbox {
           this.lastError = null;
           this.failingSince = null;
           this.authRejected = false;
+          this._noRouteLogged = false;
           const changed = this.transport !== "stream";
           this._setTransport("stream", `connected (conn_id=${hello.conn_id})`);
           if (changed) this._log("info", `inbound: STREAM connected (conn_id=${hello.conn_id}, max_inflight=${this.maxInflight})`);
@@ -382,19 +379,15 @@ export class StreamInbox {
       if (this._idleRelease && outcome.hello) return;
 
       if (outcome.unavailable) {
-        if (this.configured === "auto") {
-          this._setTransport("longpoll", `stream unavailable (HTTP ${outcome.httpStatus}); re-probing every ${Math.round(this.reprobeMs / 1000)}s`);
-          if (!fallbackLogged) {
-            this._log("info", `inbound: stream not enabled on this server (HTTP ${outcome.httpStatus}) — using long-poll; re-probing every ${Math.round(this.reprobeMs / 1000)}s`);
-            fallbackLogged = true;
-          }
-          await this._sleep(this.reprobeMs);
-          attempt = 0;
-          continue;
-        }
+        // No other way to receive exists: say so, then keep trying the stream.
+        const every = Math.round(this.forcedRetryMs / 1000);
+        const detail = `the server has no stream route (HTTP ${outcome.httpStatus}); nothing is being received; retrying every ${every}s`;
         this.lastError = outcome.describe();
-        this._setTransport("stopped", `transport is 'stream' but the server has no stream route (HTTP ${outcome.httpStatus}); retrying every ${Math.round(this.forcedRetryMs / 1000)}s`);
-        this._log("error", `inbound: transport is 'stream' but the server has no stream route (HTTP ${outcome.httpStatus}) — NOT receiving. Set CHATLYTICS_TRANSPORT=auto to fall back to long-poll.`);
+        this._setTransport("stopped", detail);
+        if (!this._noRouteLogged) {
+          this._log("error", `inbound: ${detail}`);
+          this._noRouteLogged = true;
+        }
         await this._sleep(this.forcedRetryMs);
         continue;
       }
@@ -439,10 +432,10 @@ export class StreamInbox {
         lastFailureClass = null;
       } else {
         if (this.failingSince == null) this.failingSince = this._now();
-        if (this.transport !== "longpoll") this._setTransport(this.transport === "idle" ? "starting" : this.transport, `stream attempt failed: ${failure}`);
+        this._setTransport(this.transport === "idle" ? "starting" : this.transport, `stream attempt failed: ${failure}`);
         const cls = failure.split(" (")[0];
         if (cls !== lastFailureClass) {
-          this._log("warn", `inbound: stream attempt failed: ${failure} — retrying in ${(delay / 1000).toFixed(1)}s (transient; not falling back to long-poll)`);
+          this._log("warn", `inbound: stream attempt failed: ${failure} — retrying in ${(delay / 1000).toFixed(1)}s (transient)`);
         }
         lastFailureClass = cls;
       }

@@ -40,6 +40,11 @@ function cleanEnv(extra) {
   return { ...env, ...extra };
 }
 
+/** The server retired long-poll: nothing may ever call it. */
+function assertNoLongPoll(fake) {
+  assert.deepEqual(fake.state.httpRequests.filter((r) => r.url.startsWith("/api/v1/bot/updates")).map((r) => r.url), []);
+}
+
 function makeInbox(fake, over = {}) {
   const logs = [];
   const inbox = new StreamInbox({
@@ -95,10 +100,20 @@ describe("reconnect policy (mirrors chatlytics-hermes reconnect_delay)", () => {
   test("transport parsing + URL", () => {
     assert.equal(parseTransport(undefined), "auto");
     assert.equal(parseTransport("STREAM"), "stream");
-    assert.equal(parseTransport("longpoll"), "longpoll");
     assert.equal(parseTransport("${CHATLYTICS_TRANSPORT}"), "auto");
     assert.equal(streamUrl("https://node.chatlytics.ai/"), "wss://node.chatlytics.ai/api/v1/bot/stream");
     assert.equal(streamUrl("http://127.0.0.1:9"), "ws://127.0.0.1:9/api/v1/bot/stream");
+  });
+  test("retired longpoll setting (any case) → auto, with one clear warning", () => {
+    for (const raw of ["longpoll", "LongPoll", " LONGPOLL "]) {
+      const warnings = [];
+      assert.equal(parseTransport(raw, (m) => warnings.push(m)), "auto", raw);
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], /retired long-poll.*bot stream.*remove this setting/);
+    }
+    for (const raw of ["auto", "stream", "", undefined]) {
+      parseTransport(raw, (m) => assert.fail(`unexpected warning for ${raw}: ${m}`));
+    }
   });
   test("dedupe cache: bounded by count and age", () => {
     let now = 0;
@@ -360,7 +375,7 @@ describe("StreamInbox — buffer, dedupe, ack timing", () => {
   });
 });
 
-describe("StreamInbox — close codes and fallback", () => {
+describe("StreamInbox — close codes and missing stream route", () => {
   test("1012 + reconnect{after_ms} → reconnects after after_ms", async () => {
     let n = 0;
     const fake = await startFakeStreamServer({
@@ -412,7 +427,7 @@ describe("StreamInbox — close codes and fallback", () => {
     ["HTTP 409", { status: 409, headers: { "Retry-After": "0" } }],
     ["HTTP 500", { status: 500 }],
   ]) {
-    test(`${label} → backoff + retry the STREAM (never a long-poll fallback)`, async () => {
+    test(`${label} → backoff + retry the stream`, async () => {
       let n = 0;
       const fake = await startFakeStreamServer({ refuse: () => (++n <= 2 ? refuse : null) });
       const inbox = makeInbox(fake);
@@ -420,7 +435,7 @@ describe("StreamInbox — close codes and fallback", () => {
         inbox.touch();
         assert.ok(await until(() => fake.state.readies.length === 1, 4000), "connected on the 3rd attempt");
         assert.equal(inbox.transport, "stream");
-        assert.equal(fake.state.httpRequests.filter((r) => r.url.startsWith("/api/v1/bot/updates")).length, 0, "no long-poll");
+        assertNoLongPoll(fake);
       } finally {
         await inbox.stop();
         await fake.close();
@@ -504,39 +519,35 @@ describe("StreamInbox — close codes and fallback", () => {
   }
 
   for (const status of [404, 426]) {
-    test(`HTTP ${status} (auto) → long-poll fallback, re-probed every reprobeMs, switches back by itself`, async () => {
+    test(`HTTP ${status} → stopped with a clear error, logged once per episode, recovers by itself`, async () => {
       let enabled = false;
       const fake = await startFakeStreamServer({ refuse: () => (enabled ? null : { status }) });
-      const inbox = makeInbox(fake, { reprobeMs: 300 });
+      const inbox = makeInbox(fake, { forcedRetryMs: 100 });
+      const errors = () => inbox.logs.filter((l) => l.startsWith("error "));
       try {
         inbox.touch();
         await inbox.whenSettled(2000);
-        assert.equal(inbox.transport, "longpoll");
-        assert.ok(await until(() => fake.state.upgrades.length >= 2, 2000), "re-probed");
+        assert.equal(inbox.transport, "stopped");
+        assert.ok(!inbox.authRejected);
+        assert.match(inbox.detail, new RegExp(`no stream route \\(HTTP ${status}\\); nothing is being received; retrying every`));
+        assert.match(inbox.lastError, new RegExp(`HTTP ${status}`));
+        assert.ok(await until(() => fake.state.upgrades.length >= 4, 2000), "keeps retrying");
+        assert.equal(errors().length, 1, "logged once, not on every retry");
         enabled = true;
-        inbox.touch();
-        assert.ok(await until(() => inbox.transport === "stream", 2000), "back on the stream once the server enables it");
+        assert.ok(await until(() => inbox.transport === "stream", 2000), "back once the stream returns");
+        assert.equal(inbox.lastError, null);
+        // A second episode is logged again.
+        enabled = false;
+        fake.live()[0].ws.close(1012, "deploy");
+        assert.ok(await until(() => inbox.transport === "stopped", 3000));
+        assert.equal(errors().length, 2);
+        assertNoLongPoll(fake);
       } finally {
         await inbox.stop();
         await fake.close();
       }
     });
   }
-
-  test("transport: stream + 404 → stopped with an actionable error (no fallback)", async () => {
-    const fake = await startFakeStreamServer({ refuse: () => ({ status: 404 }) });
-    const inbox = makeInbox(fake, { transport: "stream" });
-    try {
-      inbox.touch();
-      await inbox.whenSettled(2000);
-      assert.equal(inbox.transport, "stopped");
-      assert.ok(!inbox.authRejected);
-      assert.match(inbox.detail, /no stream route/);
-    } finally {
-      await inbox.stop();
-      await fake.close();
-    }
-  });
 
   test("4408 slow consumer → next ready asks for half the window", async () => {
     let n = 0;
@@ -687,7 +698,7 @@ describe("MCP server — chatlytics_poll contract over the stream", () => {
       const evAck = fake.state.events.indexOf("ack:1");
       assert.ok(evAck > fake.state.events.indexOf("env:1"));
 
-      // Empty poll times out like long-poll did: 200-shaped, empty envelopes.
+      // An empty poll times out as a success with empty envelopes.
       const t0 = Date.now();
       const r2 = await mcp.poll({ cursor: r1.json.cursor, timeout_ms: 1000 });
       assert.ok(!r2.isError);
@@ -698,7 +709,7 @@ describe("MCP server — chatlytics_poll contract over the stream", () => {
       setTimeout(() => fake.enqueue({ text: "later" }), 200);
       const r3 = await mcp.poll({ cursor: r2.json.cursor, ack: r2.json.cursor, timeout_ms: 5000 });
       assert.deepEqual(r3.json.envelopes.map((e) => e.text), ["later"]);
-      assert.equal(fake.state.httpRequests.filter((r) => r.url.startsWith("/api/v1/bot/updates")).length, 0, "no long-poll request at all");
+      assertNoLongPoll(fake);
 
       const h = await mcp.rpc.call("tools/call", { name: "chatlytics_health", arguments: {} });
       const hj = JSON.parse(h.result.content[0].text);
@@ -732,45 +743,35 @@ describe("MCP server — chatlytics_poll contract over the stream", () => {
     }
   });
 
-  test("404 on the upgrade (auto) → the v2.x long-poll path serves the call", async () => {
-    const fake = await startFakeStreamServer({
-      refuse: () => ({ status: 404 }),
-      http: (req, res) => {
-        if (req.url.startsWith("/api/v1/bot/updates")) {
-          res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ envelopes: [{ text: "via long-poll" }], cursor: "lp-cursor" }));
-          return true;
+  for (const status of [404, 426]) {
+    test(`HTTP ${status} on the upgrade → chatlytics_poll returns a clear error`, async () => {
+      const fake = await startFakeStreamServer({ refuse: () => ({ status }) });
+      const mcp = await startMcp(fake);
+      try {
+        for (let i = 0; i < 2; i++) {
+          const r = await mcp.poll({ timeout_ms: 2000 });
+          assert.ok(r.isError, r.text);
+          assert.match(r.text, new RegExp(`no stream route \\(HTTP ${status}\\); nothing is being received`));
         }
-        return false;
-      },
+        assert.equal(mcp.stderr.join("").match(/ERROR inbound: the server has no stream route/g).length, 1);
+        assertNoLongPoll(fake);
+      } finally {
+        await mcp.stop();
+        await fake.close();
+      }
     });
-    const mcp = await startMcp(fake);
-    try {
-      const r = await mcp.poll({ timeout_ms: 2000 });
-      assert.deepEqual(r.json, { envelopes: [{ text: "via long-poll" }], cursor: "lp-cursor" });
-      assert.equal(fake.state.httpRequests.filter((x) => x.url.startsWith("/api/v1/bot/updates")).length, 1);
-    } finally {
-      await mcp.stop();
-      await fake.close();
-    }
-  });
+  }
 
-  test("CHATLYTICS_TRANSPORT=longpoll → never opens a socket", async () => {
-    const fake = await startFakeStreamServer({
-      http: (req, res) => {
-        if (req.url.startsWith("/api/v1/bot/updates")) {
-          res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ envelopes: [], cursor: "c" }));
-          return true;
-        }
-        return false;
-      },
-    });
-    const mcp = await startMcp(fake, { CHATLYTICS_TRANSPORT: "longpoll" });
+  test("CHATLYTICS_TRANSPORT=longpoll → warns and receives over the stream", async () => {
+    const fake = await startFakeStreamServer();
+    const mcp = await startMcp(fake, { CHATLYTICS_TRANSPORT: "LongPoll" });
     try {
-      const r = await mcp.poll({ timeout_ms: 1000 });
-      assert.deepEqual(r.json, { envelopes: [], cursor: "c" });
-      assert.equal(fake.state.upgrades.length, 0);
+      fake.enqueue({ text: "still here" });
+      const r = await mcp.poll({ timeout_ms: 5000 });
+      assert.ok(!r.isError, r.text);
+      assert.deepEqual(r.json.envelopes, [{ text: "still here" }]);
+      assert.equal(mcp.stderr.join("").match(/retired long-poll/g).length, 1);
+      assertNoLongPoll(fake);
     } finally {
       await mcp.stop();
       await fake.close();
@@ -804,18 +805,20 @@ describe("MCP server — chatlytics_poll contract over the stream", () => {
 
 // ------------------------------------------------------------ inbox daemon
 
-function runDaemon(fake, home, args = [], extraEnv = {}) {
+function runDaemon(fake, home, args = [], extraEnv = {}, killAfterMs = 15_000) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [DAEMON_BUNDLE, ...args], {
       env: cleanEnv({ CHATLYTICS_API_URL: fake.url, CHATLYTICS_BOT_TOKEN: TOKEN, HOME: home, USERPROFILE: home, ...extraEnv }),
       stdio: ["ignore", "pipe", "pipe"],
     });
     let out = "";
+    let err = "";
     child.stdout.on("data", (c) => (out += c.toString("utf8")));
-    const killer = setTimeout(() => child.kill(), 15_000);
+    child.stderr.on("data", (c) => (err += c.toString("utf8")));
+    const killer = setTimeout(() => child.kill(), killAfterMs);
     child.on("exit", (code) => {
       clearTimeout(killer);
-      resolve({ code, out: out.trim() });
+      resolve({ code, out: out.trim(), err });
     });
   });
 }
@@ -836,7 +839,7 @@ describe("inbox daemon (wa-poll-once.bundle.mjs) over the stream", { skip: !exis
       const st = JSON.parse(readFileSync(join(home, ".claude", "whatsapp-cc", "poll-cursor.json"), "utf8"));
       assert.equal(seqOf(st.cursor), 2);
       assert.deepEqual(st.ids.map((e) => e[0]), ["A", "B"]);
-      assert.equal(fake.state.httpRequests.filter((x) => x.url.startsWith("/api/v1/bot/updates")).length, 0);
+      assertNoLongPoll(fake);
 
       // Next launch: resumes from the persisted cursor; a redelivered id is acked, not reprinted.
       fake.enqueue({ text: "again", sender_name: "Dana" }, "A");
@@ -865,22 +868,45 @@ describe("inbox daemon (wa-poll-once.bundle.mjs) over the stream", { skip: !exis
     }
   });
 
-  test("404 (auto) → falls back to the v2.x long-poll loop", async () => {
-    const fake = await startFakeStreamServer({
-      refuse: () => ({ status: 404 }),
-      http: (req, res) => {
-        if (req.url.startsWith("/api/v1/bot/updates")) {
-          res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ envelopes: [{ text: "lp", sender_name: "Dana" }], cursor: "lp1" }));
-          return true;
-        }
-        return false;
-      },
+  for (const status of [404, 426]) {
+    test(`HTTP ${status} → error result at once; a relaunch waits instead of spinning`, async () => {
+      let enabled = false;
+      const fake = await startFakeStreamServer({ refuse: () => (enabled ? null : { status }) });
+      const home = mkdtempSync(join(tmpdir(), "cc3-daemon-"));
+      try {
+        const first = await runDaemon(fake, home);
+        const j = JSON.parse(first.out);
+        assert.deepEqual(Object.keys(j).sort(), ["count", "cursor", "error", "lines"]);
+        assert.equal(j.error, `the server has no stream route (HTTP ${status}), so no messages can be received`);
+        assert.equal(fake.state.upgrades.length, 1);
+
+        const again = await runDaemon(fake, home, [], {}, 3000);
+        assert.equal(again.out, "", "the relaunch is still waiting when it is killed");
+        assert.equal(fake.state.upgrades.length, 2, "and is not hammering the server");
+
+        // Once the stream is back, messages arrive and the marker is cleared.
+        enabled = true;
+        fake.enqueue({ text: "back", sender_name: "Dana" });
+        const after = await runDaemon(fake, home);
+        assert.deepEqual(JSON.parse(after.out).lines, ['whatsapp message from Dana: "back"']);
+        assert.ok(!existsSync(join(home, ".claude", "whatsapp-cc", "no-stream-route.json")));
+        assertNoLongPoll(fake);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+        await fake.close();
+      }
     });
+  }
+
+  test("CHATLYTICS_TRANSPORT=longpoll → warns on stderr and receives over the stream", async () => {
+    const fake = await startFakeStreamServer();
     const home = mkdtempSync(join(tmpdir(), "cc3-daemon-"));
     try {
-      const r = await runDaemon(fake, home);
-      assert.deepEqual(JSON.parse(r.out).lines, ['whatsapp message from Dana: "lp"']);
+      fake.enqueue({ text: "hello", sender_name: "Dana" });
+      const r = await runDaemon(fake, home, [], { CHATLYTICS_TRANSPORT: "longpoll" });
+      assert.deepEqual(JSON.parse(r.out).lines, ['whatsapp message from Dana: "hello"'], "stdout is one clean JSON line");
+      assert.match(r.err, /retired long-poll/);
+      assertNoLongPoll(fake);
     } finally {
       rmSync(home, { recursive: true, force: true });
       await fake.close();

@@ -5,7 +5,7 @@
 
 **Status as of 2026-06-25:** Plugin is v2.7.0, tagged + pushed. v1.1.2 was
 live-verified end-to-end (real WhatsApp send from Claude Code, 2026-05-16);
-the v2.x line adds bot-token auth, long-poll inbound, bot self-config, a
+the v2.x line adds bot-token auth, inbound messages, bot self-config, a
 scripted user-scope installer, and a bundled real-time WhatsApp inbox. As of
 v2.7.0 the inbox is a single, session-driven background poll loop (started by
 one `SessionStart` hook) that delivers messages into the conversation in real
@@ -34,10 +34,10 @@ from non-Anthropic authors are auto-closed by the marketplace repo's CI).
    > `chatlytics_directory`, `chatlytics_health`, `chatlytics_poll`,
    > `chatlytics_configure`) plus an auto-triggering skill that fires on
    > WhatsApp asks. Telegram-style bot-token onboarding (`sk_bot_*`,
-   > verified at boot via `GET /api/v1/bot/me`) and long-poll inbound
-   > (no public webhook needed). Bundled single-file MCP server — zero
+   > verified at boot via `GET /api/v1/bot/me`) and inbound over the bot
+   > WebSocket stream (no public webhook needed). Bundled single-file MCP server — zero
    > `npm install` after `claude plugin install`. MIT licensed. Smoke test
-   > (`npm test`) runs 15 bundle-behavior assertions plus an optional live
+   > (`npm test`) runs 14 bundle-behavior assertions plus an optional live
    > `GET /health` check asserting `webhook_registered:true`. Live-verified
    > end-to-end (real WhatsApp send from Claude Code).
 
@@ -56,7 +56,7 @@ from non-Anthropic authors are auto-closed by the marketplace repo's CI).
     poll loop (`daemon/wa-poll-once.mjs`) as a background task — or, if another
     session already owns the lock, to do nothing. No arbitrary shell exec; the
     script path is the plugin's own `${CLAUDE_PLUGIN_ROOT}/daemon/` dir. The
-    poller's only network I/O is the chatlytics bot long-poll + ack over the
+    poller's only network I/O is the chatlytics bot stream and message lookups on the
     user-configured `CHATLYTICS_API_URL` — the same endpoint the existing
     `chatlytics_poll` MCP tool uses. Fail-open: any error exits 0 and never
     blocks session start.

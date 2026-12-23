@@ -224,8 +224,8 @@ To receive messages from a contact or group, add them to the allow-list:
 
 1. A **SessionStart hook** starts the background poll loop when Claude Code launches.
 2. The listener holds one persistent connection to Chatlytics (the bot stream) and
-   receives new messages addressed to your bot the moment they arrive. On a deployment
-   without the stream it falls back to long-polling by itself.
+   receives new messages addressed to your bot the moment they arrive. A server without
+   the stream delivers nothing; the listener reports it as an error.
 3. Each incoming message is framed and delivered **into the conversation in real time**.
 4. The **single-consumer guard** ensures only one session listens at a time — open
    a second Claude Code window and it stands down gracefully.
@@ -248,7 +248,7 @@ The plugin ships 10 MCP tools:
 | `chatlytics_health` | Check connection and session status |
 | `chatlytics_login` | Validate your bot token and confirm identity |
 | `chatlytics_dispatch` | Invoke any action by name (polls, reactions, media, groups, labels…) |
-| `chatlytics_poll` | Receive inbound messages (bot stream, long-poll fallback; bot token required) |
+| `chatlytics_poll` | Receive inbound messages (bot stream; bot token required) |
 | `chatlytics_configure` | Self-configure the bot (trigger, access policy, display name…) |
 
 `chatlytics_send` and `chatlytics_read` accept either a JID
@@ -277,7 +277,8 @@ Example asks:
 | Request times out (`AbortError`) | `CHATLYTICS_API_URL` points at a dead/unroutable address | Use `https://node.chatlytics.ai` (the default) |
 | Connection refused (instant) | Wrong host or port | Verify `CHATLYTICS_API_URL`; hosted default is `https://node.chatlytics.ai` (no port) |
 | `SUPERSEDED (4409)` in the MCP log | Two consumers on one bot token (two sessions calling `chatlytics_poll`, or the inbox listener plus `chatlytics_poll`) | Keep one consumer per bot; the other backs off and stops on its own after 10 idle minutes |
-| Want the old behaviour | Opt out of the stream | Set `CHATLYTICS_TRANSPORT=longpoll` in the `env` block and restart |
+| "no stream route (HTTP 404/426)" | The server at `CHATLYTICS_API_URL` does not offer the bot stream, so nothing can be received | Check `CHATLYTICS_API_URL` (default `https://node.chatlytics.ai`). The plugin retries by itself. |
+| Warning about `CHATLYTICS_TRANSPORT=longpoll` | The server retired long-poll | Remove the setting. Messages still arrive over the bot stream. |
 | Tools missing after install | Mid-session install | Restart the Claude Code session |
 | `webhook_registered` not true | WhatsApp session disconnected | Open app.chatlytics.ai → Sessions and re-scan the QR code |
 

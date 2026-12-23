@@ -24655,7 +24655,6 @@ var BACKOFF_CAP_MS = 3e4;
 var BACKOFF_BASE_MS = 500;
 var SUPERSEDED_BACKOFF_MS = 6e4;
 var SUPERSEDED_BACKOFF_CAP_MS = 3e5;
-var STREAM_REPROBE_MS = 6e5;
 var STREAM_FORCED_RETRY_MS = 6e4;
 var STREAM_AUTH_RETRY_MS = 3e5;
 var DEDUPE_MAX = 2e3;
@@ -24668,13 +24667,17 @@ var CLOSE_FORBIDDEN = 4403;
 var CLOSE_SLOW_CONSUMER = 4408;
 var CLOSE_SUPERSEDED = 4409;
 var UNAVAILABLE_STATUSES = /* @__PURE__ */ new Set([404, 426]);
-var TRANSPORTS = /* @__PURE__ */ new Set(["auto", "stream", "longpoll"]);
+var TRANSPORTS = /* @__PURE__ */ new Set(["auto", "stream"]);
 function parseTransport(raw, warn = () => {
 }) {
   const v = String(raw ?? "").trim().toLowerCase();
   if (!v) return "auto";
   if (TRANSPORTS.has(v)) return v;
-  warn(`transport ${JSON.stringify(String(raw).slice(0, 40))} is not one of auto/stream/longpoll \u2014 using 'auto'`);
+  if (v === "longpoll") {
+    warn("CHATLYTICS_TRANSPORT=longpoll: the server has retired long-poll, so the bot stream is used instead \u2014 remove this setting");
+    return "auto";
+  }
+  warn(`transport ${JSON.stringify(String(raw).slice(0, 40))} is not one of auto/stream \u2014 using 'auto'`);
   return "auto";
 }
 var DedupeCache = class {
@@ -24983,7 +24986,6 @@ var StreamInbox = class {
     transport: transport2 = "auto",
     bufferMax = DEFAULT_BUFFER_MAX,
     idleMs = DEFAULT_IDLE_MS,
-    reprobeMs = STREAM_REPROBE_MS,
     forcedRetryMs = STREAM_FORCED_RETRY_MS,
     authRetryMs = STREAM_AUTH_RETRY_MS,
     idleCheckMs = 3e4,
@@ -25001,7 +25003,6 @@ var StreamInbox = class {
     this.bufferMax = Math.max(1, Math.min(MAX_INFLIGHT_CEIL, Math.floor(bufferMax) || DEFAULT_BUFFER_MAX));
     this.maxInflight = this.bufferMax;
     this.idleMs = idleMs;
-    this.reprobeMs = reprobeMs;
     this.forcedRetryMs = forcedRetryMs;
     this.authRetryMs = authRetryMs;
     this.idleCheckMs = idleCheckMs;
@@ -25018,12 +25019,13 @@ var StreamInbox = class {
     this._serverAckedCursor = null;
     this._conn = null;
     this._connId = null;
-    this.transport = transport2 === "longpoll" ? "longpoll" : "idle";
-    this.detail = transport2 === "longpoll" ? "configured (transport: longpoll)" : "not started (opens on the first chatlytics_poll)";
+    this.transport = "idle";
+    this.detail = "not started (opens on the first chatlytics_poll)";
     this.since = now();
     this.lastError = null;
     this.failingSince = null;
     this.authRejected = false;
+    this._noRouteLogged = false;
     this._running = false;
     this._stopped = false;
     this._lastActivity = 0;
@@ -25058,14 +25060,14 @@ var StreamInbox = class {
   }
   /** True once the first attempt has an answer (or there is nothing to wait for). */
   get settled() {
-    return this.transport === "stream" || this.transport === "longpoll" || this.transport === "stopped" || this.transport === "starting" && this.lastError != null;
+    return this.transport === "stream" || this.transport === "stopped" || this.transport === "starting" && this.lastError != null;
   }
   // --------------------------------------------------------------- control
   /** A chatlytics_poll call arrived: mark activity, start the loop if needed. */
   touch(hintCursor) {
     this._lastActivity = this._now();
     if (!this.position && typeof hintCursor === "string" && hintCursor) this._hintCursor = hintCursor;
-    if (this.configured === "longpoll" || this._stopped) return;
+    if (this._stopped) return;
     if (!this._running) this._start();
   }
   _active() {
@@ -25193,7 +25195,7 @@ var StreamInbox = class {
     return this.waitFor(() => this.settled, ms);
   }
   waitForEnvelopes(ms) {
-    return this.waitFor(() => this.hasDeliverable() || this.transport === "longpoll" || this.transport === "stopped", ms);
+    return this.waitFor(() => this.hasDeliverable() || this.transport === "stopped", ms);
   }
   /**
    * Hand everything buffered to the caller. The caller returns it to the
@@ -25222,7 +25224,6 @@ var StreamInbox = class {
     let attempt = 0;
     let supersededStreak = 0;
     let lastFailureClass = null;
-    let fallbackLogged = false;
     while (this._keepRunning()) {
       this._ac = new AbortController();
       const outcome = await this._runOnce({
@@ -25242,6 +25243,7 @@ var StreamInbox = class {
           this.lastError = null;
           this.failingSince = null;
           this.authRejected = false;
+          this._noRouteLogged = false;
           const changed = this.transport !== "stream";
           this._setTransport("stream", `connected (conn_id=${hello.conn_id})`);
           if (changed) this._log("info", `inbound: STREAM connected (conn_id=${hello.conn_id}, max_inflight=${this.maxInflight})`);
@@ -25254,19 +25256,14 @@ var StreamInbox = class {
       if (this._stopped) return;
       if (this._idleRelease && outcome.hello) return;
       if (outcome.unavailable) {
-        if (this.configured === "auto") {
-          this._setTransport("longpoll", `stream unavailable (HTTP ${outcome.httpStatus}); re-probing every ${Math.round(this.reprobeMs / 1e3)}s`);
-          if (!fallbackLogged) {
-            this._log("info", `inbound: stream not enabled on this server (HTTP ${outcome.httpStatus}) \u2014 using long-poll; re-probing every ${Math.round(this.reprobeMs / 1e3)}s`);
-            fallbackLogged = true;
-          }
-          await this._sleep(this.reprobeMs);
-          attempt = 0;
-          continue;
-        }
+        const every = Math.round(this.forcedRetryMs / 1e3);
+        const detail = `the server has no stream route (HTTP ${outcome.httpStatus}); nothing is being received; retrying every ${every}s`;
         this.lastError = outcome.describe();
-        this._setTransport("stopped", `transport is 'stream' but the server has no stream route (HTTP ${outcome.httpStatus}); retrying every ${Math.round(this.forcedRetryMs / 1e3)}s`);
-        this._log("error", `inbound: transport is 'stream' but the server has no stream route (HTTP ${outcome.httpStatus}) \u2014 NOT receiving. Set CHATLYTICS_TRANSPORT=auto to fall back to long-poll.`);
+        this._setTransport("stopped", detail);
+        if (!this._noRouteLogged) {
+          this._log("error", `inbound: ${detail}`);
+          this._noRouteLogged = true;
+        }
         await this._sleep(this.forcedRetryMs);
         continue;
       }
@@ -25306,10 +25303,10 @@ var StreamInbox = class {
         lastFailureClass = null;
       } else {
         if (this.failingSince == null) this.failingSince = this._now();
-        if (this.transport !== "longpoll") this._setTransport(this.transport === "idle" ? "starting" : this.transport, `stream attempt failed: ${failure}`);
+        this._setTransport(this.transport === "idle" ? "starting" : this.transport, `stream attempt failed: ${failure}`);
         const cls = failure.split(" (")[0];
         if (cls !== lastFailureClass) {
-          this._log("warn", `inbound: stream attempt failed: ${failure} \u2014 retrying in ${(delay / 1e3).toFixed(1)}s (transient; not falling back to long-poll)`);
+          this._log("warn", `inbound: stream attempt failed: ${failure} \u2014 retrying in ${(delay / 1e3).toFixed(1)}s (transient)`);
         }
         lastFailureClass = cls;
       }
@@ -25445,12 +25442,12 @@ async function fetchBotPairings() {
     return null;
   }
 }
-var DEFAULT_LONGPOLL_TIMEOUT_MS = 25e3;
-var MAX_LONGPOLL_TIMEOUT_MS = 6e4;
-var MIN_LONGPOLL_TIMEOUT_MS = 1e3;
-function clampLongPollTimeout(value) {
-  const n = typeof value === "number" && Number.isFinite(value) ? value : DEFAULT_LONGPOLL_TIMEOUT_MS;
-  return Math.min(Math.max(MIN_LONGPOLL_TIMEOUT_MS, n), MAX_LONGPOLL_TIMEOUT_MS);
+var DEFAULT_POLL_TIMEOUT_MS = 25e3;
+var MAX_POLL_TIMEOUT_MS = 6e4;
+var MIN_POLL_TIMEOUT_MS = 1e3;
+function clampPollTimeout(value) {
+  const n = typeof value === "number" && Number.isFinite(value) ? value : DEFAULT_POLL_TIMEOUT_MS;
+  return Math.min(Math.max(MIN_POLL_TIMEOUT_MS, n), MAX_POLL_TIMEOUT_MS);
 }
 var server = new McpServer({ name: "chatlytics", version: "3.1.1" });
 function looksLikeJid(s) {
@@ -25791,81 +25788,9 @@ function inboundStatus() {
   return inbox.status();
 }
 var POLL_AUTH_ERROR = (status) => `Chatlytics rejected the bot token (HTTP ${status}). Verify CHATLYTICS_BOT_TOKEN in .claude/settings.json matches the value from https://app.chatlytics.ai \u2192 Bots. If you rotated recently, the old token's 24h grace window may have expired.`;
-async function longPollOnce({ cursor, timeout_ms, ack }) {
-  if (ack && typeof ack === "string" && ack.length > 0) {
-    try {
-      const ackRes = await fetch(`${API_URL}/api/v1/bot/updates/ack`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${BOT_TOKEN}`
-        },
-        body: JSON.stringify({ cursor: ack }),
-        signal: AbortSignal.timeout(1e4)
-      });
-      if (!ackRes.ok) {
-        console.error(`[chatlytics-mcp] chatlytics_poll: ack returned HTTP ${ackRes.status} \u2014 proceeding with GET`);
-      }
-    } catch (e) {
-      console.error(`[chatlytics-mcp] chatlytics_poll: ack network error: ${e.message} \u2014 proceeding with GET`);
-    }
-  }
-  const tms = clampLongPollTimeout(timeout_ms);
-  const qs = new URLSearchParams();
-  if (cursor) qs.set("cursor", cursor);
-  qs.set("timeout_ms", String(tms));
-  const url = `${API_URL}/api/v1/bot/updates?${qs.toString()}`;
-  try {
-    const res = await fetch(url, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${BOT_TOKEN}` },
-      // Allow the server's clamped wait plus a 5s buffer so we don't
-      // race the server's response with our own AbortSignal.
-      signal: AbortSignal.timeout(tms + 5e3)
-    });
-    const text = await res.text();
-    let data;
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = text;
-    }
-    if (!res.ok) {
-      if (res.status === 401 || res.status === 403) {
-        return { isError: true, content: [{ type: "text", text: POLL_AUTH_ERROR(res.status) }] };
-      }
-      if (res.status === 400) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text",
-              text: `Chatlytics returned HTTP 400 from /bot/updates \u2014 most often 'invalid_cursor' after a token rotation. Drop the cursor and re-poll with no cursor (fresh start). Raw: ${typeof data === "string" ? data.slice(0, 200) : JSON.stringify(data).slice(0, 200)}`
-            }
-          ]
-        };
-      }
-      return {
-        isError: true,
-        content: [
-          {
-            type: "text",
-            text: `HTTP ${res.status}: ${typeof data === "string" ? data : JSON.stringify(data)}`
-          }
-        ]
-      };
-    }
-    return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
-  } catch (e) {
-    return {
-      isError: true,
-      content: [{ type: "text", text: `chatlytics_poll network error: ${e.message}` }]
-    };
-  }
-}
-async function streamPollOnce({ cursor, timeout_ms, ack }) {
+async function streamPollOnce({ cursor, timeout_ms }) {
   const started = Date.now();
-  const tms = clampLongPollTimeout(timeout_ms);
+  const tms = clampPollTimeout(timeout_ms);
   inbox.touch(cursor);
   if (!inbox.settled) await inbox.whenSettled(Math.min(tms, STREAM_SETTLE_MS));
   const stoppedResult = () => {
@@ -25876,14 +25801,8 @@ async function streamPollOnce({ cursor, timeout_ms, ack }) {
     }
     return { isError: true, content: [{ type: "text", text: `chatlytics_poll: inbound stopped \u2014 ${inbox.detail}` }] };
   };
-  if (inbox.transport === "longpoll") {
-    return longPollOnce({ cursor, timeout_ms, ack });
-  }
   if (inbox.transport === "stopped") return stoppedResult();
   await inbox.waitForEnvelopes(Math.max(0, tms - (Date.now() - started)));
-  if (inbox.transport === "longpoll") {
-    return longPollOnce({ cursor, timeout_ms: Math.max(1e3, tms - (Date.now() - started)), ack });
-  }
   if (inbox.transport === "stopped" && !inbox.hasDeliverable()) return stoppedResult();
   const { envelopes, cursor: next } = inbox.take();
   if (envelopes.length === 0 && inbox.transport !== "stream" && inbox.failingSince != null && Date.now() - inbox.failingSince >= STREAM_FAILING_REPORT_MS) {
@@ -25903,13 +25822,13 @@ async function streamPollOnce({ cursor, timeout_ms, ack }) {
 if (allow("chatlytics_poll")) {
   server.tool(
     "chatlytics_poll",
-    "Poll the Chatlytics long-poll endpoint for inbound WhatsApp messages addressed to your bot. Returns immediately with any queued envelopes, or blocks up to timeout_ms for new arrivals. Pass the `cursor` from the previous response to resume; pass `ack` (cursor) to advance the server-side delivery cursor in the same call. Requires CHATLYTICS_BOT_TOKEN (sk_bot_*) \u2014 bot-scoped endpoint.",
+    "Receive inbound WhatsApp messages addressed to your bot over the Chatlytics bot stream. Returns immediately with any queued envelopes, or blocks up to timeout_ms for new arrivals. Messages are acknowledged automatically when this tool returns them. Requires CHATLYTICS_BOT_TOKEN (sk_bot_*) \u2014 bot-scoped.",
     {
       cursor: external_exports.string().optional().describe("Opaque cursor from a previous response. Omit on first call."),
-      timeout_ms: external_exports.number().optional().describe(`Max ms to block waiting for new envelopes. Default ${DEFAULT_LONGPOLL_TIMEOUT_MS}, clamped [${MIN_LONGPOLL_TIMEOUT_MS}, ${MAX_LONGPOLL_TIMEOUT_MS}].`),
-      ack: external_exports.string().optional().describe("Cursor of the latest envelope you've handled. If set, POSTs /bot/updates/ack BEFORE the GET. Best-effort \u2014 ack failures log but do not block. NOTE: pass the SAME value as `cursor` in the same call to ack-and-resume; passing `ack` without `cursor` will ack then re-poll from seq 0.")
+      timeout_ms: external_exports.number().optional().describe(`Max ms to block waiting for new envelopes. Default ${DEFAULT_POLL_TIMEOUT_MS}, clamped [${MIN_POLL_TIMEOUT_MS}, ${MAX_POLL_TIMEOUT_MS}].`),
+      ack: external_exports.string().optional().describe("Not needed: messages are acknowledged when they are returned. Accepted and ignored.")
     },
-    async ({ cursor, timeout_ms, ack }) => {
+    async ({ cursor, timeout_ms }) => {
       if (AUTH_MODE === "none") {
         return { isError: true, content: [{ type: "text", text: NO_TOKEN_PROMPT }] };
       }
@@ -25919,13 +25838,12 @@ if (allow("chatlytics_poll")) {
           content: [
             {
               type: "text",
-              text: `chatlytics_poll requires CHATLYTICS_BOT_TOKEN (sk_bot_*) \u2014 long-poll inbound is bot-scoped (P335). The legacy CHATLYTICS_API_KEY operator bearer cannot drive this endpoint. Provision a bot token at https://app.chatlytics.ai \u2192 Bots, then add CHATLYTICS_BOT_TOKEN to your .claude/settings.json env block and restart Claude Code.`
+              text: `chatlytics_poll requires CHATLYTICS_BOT_TOKEN (sk_bot_*) \u2014 inbound is bot-scoped (P335). The legacy CHATLYTICS_API_KEY operator bearer cannot drive this endpoint. Provision a bot token at https://app.chatlytics.ai \u2192 Bots, then add CHATLYTICS_BOT_TOKEN to your .claude/settings.json env block and restart Claude Code.`
             }
           ]
         };
       }
-      if (TRANSPORT === "longpoll") return longPollOnce({ cursor, timeout_ms, ack });
-      return streamPollOnce({ cursor, timeout_ms, ack });
+      return streamPollOnce({ cursor, timeout_ms });
     }
   );
 }

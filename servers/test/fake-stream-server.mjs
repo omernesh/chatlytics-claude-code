@@ -24,7 +24,7 @@ export function seqOf(cursor) {
  * opts.refuse(req) → null | { status, headers? }  — refuse the upgrade.
  * opts.onReady(conn, ready) — called once per connection after `ready`.
  * opts.autoPump (default true) — send queued envelopes up to max_inflight.
- * opts.http(req, res) → bool — optional plain-HTTP handler (long-poll mock).
+ * opts.http(req, res) → bool — optional plain-HTTP handler (REST mock).
  */
 export async function startFakeStreamServer(opts = {}) {
   const state = {

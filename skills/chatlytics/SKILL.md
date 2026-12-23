@@ -38,7 +38,7 @@ need to set it. Just set `CHATLYTICS_BOT_TOKEN` for the standard setup.
 | `chatlytics_health` | User asks about connection status |
 | `chatlytics_login` | User just installed the plugin and wants to verify their bot token + connection |
 | `chatlytics_dispatch` | User asks for any action beyond send/read/search (groups, polls, reactions, labels, media, presence, etc.) |
-| `chatlytics_poll` | Poll for inbound WhatsApp messages (long-poll, webhook-less). Requires `CHATLYTICS_BOT_TOKEN`. |
+| `chatlytics_poll` | Receive inbound WhatsApp messages (bot stream, webhook-less). Requires `CHATLYTICS_BOT_TOKEN`. |
 | `chatlytics_configure` | User wants to change the bot's own display name, trigger word, message prefix/suffix, keyword filter, or DM/group allow-lists. Requires `CHATLYTICS_BOT_TOKEN`. |
 
 ## How to Send Messages
@@ -112,30 +112,28 @@ When `CHATLYTICS_BOT_TOKEN` is configured, the agent can receive inbound
 WhatsApp messages addressed to the bot WITHOUT running an HTTP webhook
 server. Since v3.0 the MCP server receives over one persistent connection
 (the Chatlytics bot stream) and `chatlytics_poll` returns what it has
-buffered; on a deployment without the stream it long-polls instead. The
-calls are the same either way. Use `chatlytics_poll`:
+buffered. Use `chatlytics_poll`:
 
 1. First call: `chatlytics_poll({ timeout_ms: 25000 })` — blocks up to 25s
    for the first envelope.
 2. Response shape: `{ envelopes: [{ seq, from, text, ... }], cursor }`.
    Empty `envelopes` is normal — it just means no traffic during the wait.
 3. Resume call: pass `cursor` back as `{ cursor, timeout_ms: 25000 }`.
-4. Once the user-facing reply for a batch is sent, ack the cursor:
-   `chatlytics_poll({ ack: cursor_of_last_handled, cursor, timeout_ms })`.
-   The ack is best-effort; failures log but do not block. (On the stream a
-   batch is acknowledged as soon as it is returned to you, so `ack` is
-   harmless and optional there.)
-5. `chatlytics_health` reports which inbound transport is live
-   (`inbound.transport`: `stream`, `longpoll`, `idle` or `stopped`).
+4. There is nothing to ack: a batch is acknowledged as soon as it is
+   returned to you.
+5. `chatlytics_health` reports the inbound state
+   (`inbound.transport`: `stream`, `starting`, `idle` or `stopped`).
+6. If `chatlytics_poll` returns an error, tell the user and do not call it
+   again in a tight loop.
 
-Long-poll is bot-scoped. `chatlytics_poll` returns an actionable error if
+Inbound is bot-scoped. `chatlytics_poll` returns an actionable error if
 the operator only has `CHATLYTICS_API_KEY` set — tell them to provision a
 bot token at https://app.chatlytics.ai → Bots.
 
 Webhook mode (the plugin shipping a public URL the chatlytics server POSTs
 to) is the alternative for plugins that already expose an HTTP server; the
 two are mutually exclusive per bot — each bot has either a webhook URL or
-a long-poll queue, never both at the same time.
+a bot stream, never both at the same time.
 
 ## Best Practices
 

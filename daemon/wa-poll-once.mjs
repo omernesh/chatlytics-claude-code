@@ -2,8 +2,8 @@
  * wa-poll-once.mjs — WhatsApp inbox listener: bot stream + resolve + format.
  *
  * v3.0.0 (chatlytics#793 Phase 4): receives over the chatlytics bot WebSocket
- * stream (`/api/v1/bot/stream`, subprotocol `chatlytics.bot.v1`) instead of
- * long-poll. Holds the socket until envelopes arrive, resolves each sender's
+ * stream (`/api/v1/bot/stream`, subprotocol `chatlytics.bot.v1`). Holds the
+ * socket until envelopes arrive, resolves each sender's
  * display name (LID -> phone -> directory), formats each envelope into a clean
  * line, and prints ONE json object {lines, cursor, count} to stdout then exits
  * — but ONLY when there are lines to deliver (or after ~18 min idle, or on a
@@ -18,9 +18,11 @@
  * envelopes are persisted too (last 2000 / 24 h) so a redelivery after a crash
  * is acked without being shown twice.
  *
- * CHATLYTICS_TRANSPORT = auto (default) | stream | longpoll — same contract as
- * the MCP server: auto falls back to the v2.x long-poll loop ONLY on 404/426
- * and re-probes every 600 s; transient failures back off and retry the stream.
+ * CHATLYTICS_TRANSPORT = auto (default) | stream — both mean the stream. The
+ * server has retired long-poll; `longpoll` only prints a warning on stderr.
+ * Transient failures back off and retry the stream. A server with no stream
+ * route (404/426) prints an error result at once; if the next launch finds the
+ * same, it stays up and retries, so a relaunch loop cannot spin.
  *
  * Run as a BACKGROUND task: when it exits with lines, the CC session is
  * re-invoked, prints `lines` verbatim (already clean — no raw envelope, no
@@ -39,7 +41,7 @@ import {
   CLOSE_SUPERSEDED,
   DedupeCache,
   HEALTHY_RESET_MS,
-  STREAM_REPROBE_MS,
+  STREAM_FORCED_RETRY_MS,
   parseTransport,
   reconnectDelay,
   runStreamOnce,
@@ -52,6 +54,9 @@ const API = ((process.env.CHATLYTICS_API_URL && process.env.CHATLYTICS_API_URL.t
 const DIR = path.join(os.homedir(), '.claude', 'whatsapp-cc');
 const CURSOR_FILE = path.join(DIR, 'poll-cursor.json');
 const LOCK_FILE = path.join(DIR, 'listener.lock');
+// Present while the server has no stream route (see main()).
+const NO_ROUTE_FILE = path.join(DIR, 'no-stream-route.json');
+const NO_ROUTE_REMEMBER_MS = 30 * 60 * 1000;
 const owner = (process.argv[3] || '').trim();
 
 // Resolve cursor: explicit arg wins, else the persisted cursor file, else empty.
@@ -85,23 +90,6 @@ async function fetchT(url, ms, init) {
   } finally {
     clearTimeout(t);
   }
-}
-
-// Drain the server-side delivery queue up to `cur` (POST /bot/updates/ack {cursor}).
-// Called on startup with the LAST-delivered cursor — i.e. envelopes already shown
-// to the user on the previous run. This is at-least-once: we never ack a message
-// before it has been rendered, so a crash can re-deliver but never drop. Without
-// this the per-bot queue grows unboundedly (queue_depth backlog) and the backlog
-// also makes GET return immediately instead of long-polling. Fail-open.
-async function ackCursor(cur) {
-  if (!cur) return;
-  try {
-    await fetchT(`${API}/api/v1/bot/updates/ack`, 8000, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cursor: cur }),
-    });
-  } catch { /* fail-open */ }
 }
 
 // Skip session-id-shaped pushnames ("3cf11776_logan") and bare numbers.
@@ -148,50 +136,7 @@ async function resolveName(jid) {
 
 const formatEnvelope = (env) => formatEnvelopeLine(env, resolveName);
 
-async function pollOnce(cur) {
-  const params = { timeout_ms: 55000 };
-  if (cur) params.cursor = cur;
-  const u = new URL(`${API}/api/v1/bot/updates`);
-  for (const [k, v] of Object.entries(params)) u.searchParams.set(k, String(v));
-
-  const res = await fetchT(u.toString(), 60000);
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    return { lines: [], cursor: cur, count: 0, error: `http ${res.status} ${body.slice(0, 120)}` };
-  }
-  const p = await res.json();
-  const envelopes = Array.isArray(p.envelopes) ? p.envelopes : [];
-  const newCursor = typeof p.cursor === 'string' ? p.cursor : cur;
-  try { fs.writeFileSync(CURSOR_FILE, JSON.stringify({ cursor: newCursor, ts: Date.now() })); } catch { /* fail-open */ }
-  const lines = [];
-  for (const env of envelopes) {
-    try { lines.push(await formatEnvelope(env)); } catch { /* skip one bad envelope */ }
-  }
-  return { lines, cursor: newCursor, count: lines.length };
-}
-
-// v2.x long-poll loop — kept verbatim for `CHATLYTICS_TRANSPORT=longpoll` and
-// for the auto fallback while the server has no stream route (404/426).
-// Loops internally: only RETURNS when there are lines to deliver, on an error
-// worth surfacing, or at `deadline` (null). Empty cycles re-poll.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const POLL_INTERVAL_MS = 2000;
-
-async function longPollLoop(deadline) {
-  // Ack what was already delivered last run, draining the server queue.
-  await ackCursor(cursor);
-  while (Date.now() < deadline) {
-    heartbeat();
-    let res;
-    try { res = await pollOnce(cursor); }
-    catch (e) { return { lines: [], cursor, count: 0, error: String((e && e.message) || e) }; }
-    cursor = res.cursor;
-    if (res.count > 0) return res;       // deliver
-    if (res.error) return res;           // surface auth/HTTP errors instead of looping on them
-    await sleep(POLL_INTERVAL_MS);
-  }
-  return null;
-}
 
 // ---------------------------------------------------------------------------
 // v3.0.0 stream path
@@ -221,6 +166,21 @@ function saveState(cur, dedupe) {
   } catch { /* fail-open */ }
 }
 
+function seenNoRouteRecently() {
+  try { return Date.now() - JSON.parse(fs.readFileSync(NO_ROUTE_FILE, 'utf8')).ts < NO_ROUTE_REMEMBER_MS; } catch { return false; }
+}
+
+function rememberNoRoute() {
+  try {
+    if (!fs.existsSync(DIR)) fs.mkdirSync(DIR, { recursive: true });
+    fs.writeFileSync(NO_ROUTE_FILE, JSON.stringify({ ts: Date.now() }));
+  } catch { /* fail-open */ }
+}
+
+function forgetNoRoute() {
+  try { fs.rmSync(NO_ROUTE_FILE, { force: true }); } catch { /* fail-open */ }
+}
+
 function writeStdout(line) {
   return new Promise((resolve) => {
     try { process.stdout.write(line + '\n', () => resolve()); } catch { resolve(); }
@@ -232,7 +192,7 @@ function writeStdout(line) {
  * arrives, or `deadline`. Reconnects per the §3.6 contract in between.
  * Returns {kind: 'delivered'|'deadline'|'unavailable'|'auth', ...}.
  */
-async function streamSession(deadline, dedupe) {
+async function streamSession(deadline, dedupe, onConnected) {
   let attempt = 0;
   let supersededStreak = 0;
   while (Date.now() < deadline) {
@@ -280,6 +240,7 @@ async function streamSession(deadline, dedupe) {
       caps: [],
       maxInflight: DAEMON_MAX_INFLIGHT,
       signal: ac.signal,
+      onOpen: onConnected,
       onEnv: (frame, conn) => {
         if (delivered || flushing) return;        // closing; anything later is redelivered
         if (typeof frame.cursor !== 'string' || !frame.cursor) return;
@@ -326,29 +287,33 @@ async function main() {
   if (!TOKEN) {
     return { lines: [], cursor, count: 0, error: 'CHATLYTICS_BOT_TOKEN not set' };
   }
-  const transport = parseTransport(process.env.CHATLYTICS_TRANSPORT);
+  // Only for the warning: every accepted value means the stream. stderr, so the
+  // one JSON line on stdout stays clean.
+  parseTransport(process.env.CHATLYTICS_TRANSPORT, (m) => process.stderr.write(`[wa-poll-once] ${m}\n`));
   const deadline = Date.now() + MAX_MS;
-  if (transport === 'longpoll') {
-    return (await longPollLoop(deadline)) || { lines: [], cursor, count: 0, idle: true };
-  }
   const dedupe = new DedupeCache();
   dedupe.load(loadState().ids);
+  let noRouteError = null;
+  const onConnected = () => { noRouteError = null; forgetNoRoute(); };
   while (Date.now() < deadline) {
-    const r = await streamSession(deadline, dedupe);
+    const r = await streamSession(deadline, dedupe, onConnected);
     if (r.kind === 'delivered') return null; // already printed
     if (r.kind === 'deadline') break;
     if (r.kind === 'auth') {
       return { lines: [], cursor, count: 0, error: `stream rejected the bot token (${r.detail}) — verify CHATLYTICS_BOT_TOKEN, or resume the bot at https://app.chatlytics.ai` };
     }
     if (r.kind === 'unavailable') {
-      if (transport === 'stream') {
-        return { lines: [], cursor, count: 0, error: `CHATLYTICS_TRANSPORT=stream but the server has no stream route (HTTP ${r.status}); set CHATLYTICS_TRANSPORT=auto to use long-poll` };
-      }
-      // auto: long-poll until the re-probe, then try the stream again.
-      const res = await longPollLoop(Math.min(deadline, Date.now() + STREAM_REPROBE_MS));
-      if (res) return res;
+      noRouteError = `the server has no stream route (HTTP ${r.status}), so no messages can be received`;
+      // First time: report at once. The caller may relaunch right away, so a
+      // repeat stays up and retries until the stream returns or the deadline.
+      const repeat = seenNoRouteRecently();
+      rememberNoRoute();
+      if (!repeat) break;
+      heartbeat();
+      await sleep(Math.min(STREAM_FORCED_RETRY_MS, Math.max(0, deadline - Date.now())));
     }
   }
+  if (noRouteError) return { lines: [], cursor, count: 0, error: noRouteError };
   return { lines: [], cursor, count: 0, idle: true };
 }
 
