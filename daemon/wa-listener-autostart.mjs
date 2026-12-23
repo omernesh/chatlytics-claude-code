@@ -6,8 +6,9 @@
  * render an ugly wrapper). Instead this hook injects an instruction telling the
  * main session to drive `wa-poll-once.mjs` as a background-task loop.
  *
- * SINGLETON: the bot updates queue has ONE consumer — two pollers split/lose
- * messages. A heartbeat lock (listener.lock {owner, ts}) lets only one session
+ * SINGLETON: the bot's message stream has ONE consumer — a second one takes the
+ * stream over from the first. A heartbeat lock (listener.lock {owner, ts})
+ * lets only one session
  * own the listener. If another session is actively polling (fresh lock, different
  * owner) this hook injects nothing actionable, so this session starts no listener.
  *
@@ -80,12 +81,13 @@ try {
     'Start the real-time inbox NOW and keep it running while this session is active:',
     `1. Launch a background task with ${SHELL}: node "${SCRIPT}" "" "${sessionId}"  (run_in_background).`,
     '2. When it completes, Read its output file — it prints one JSON line {lines, cursor, count}.',
+    '   If that line has an `error` field, tell the user the error once. If it says the server has no stream route, do step 4 (the script then waits and retries by itself; do not report the same error again). For any other error, stop: do NOT relaunch by yourself, it would only fail the same way. Relaunch it (step 1) when the user asks you to start the inbox again.',
     '3. Print the inbound wrapped in a NOTICEABLE frame so it stands out from your other output, exactly like this (horizontal rule, the lines, horizontal rule):',
     '   ────────────────────────────────────────',
     '   📱 <each entry of `lines`, one per row, verbatim>',
     '   ────────────────────────────────────────',
     '   The `lines` are already clean (`whatsapp message from <name>: "..."`). Never show the raw JSON or any agent-message wrapper.',
-    `4. IMMEDIATELY relaunch the same background task with the SAME shell (${IS_WIN ? 'PowerShell' : 'Bash'}). Always keep exactly ONE poll in flight, even while doing other work.`,
+    `4. With no \`error\` (or the no-stream-route one), IMMEDIATELY relaunch the same background task with the SAME shell (${IS_WIN ? 'PowerShell' : 'Bash'}). Always keep exactly ONE poll in flight, even while doing other work.`,
     'You are the ONLY consumer of the WhatsApp queue: do NOT also start the daemon or a listener subagent (subagents zombie + render an ugly wrapper). The script self-manages the cursor (poll-cursor.json) and heartbeats the singleton lock. Architecture: memory whatsapp-in-cc-skills.',
   ].join('\n'));
   process.exit(0);

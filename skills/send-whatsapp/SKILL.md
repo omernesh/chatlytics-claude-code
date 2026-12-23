@@ -38,7 +38,7 @@ Report send errors plainly (don't swallow). If auth fails, point to the chatlyti
 > Do **NOT** call `chatlytics_poll`. Do **NOT** wait for, fetch, or poll for the reply.
 > The reply arrives on its own, **in real time**, via the background listener the
 > session drives — it will appear directly in the conversation as
-> `📱 whatsapp message from <name>: …`. The listener owns the long-poll queue;
+> `📱 whatsapp message from <name>: …`. The listener owns the inbound queue;
 > if the assistant polls it directly it would drain envelopes the listener is
 > supposed to surface, so the user would silently lose messages. Never poll.
 > Just send, confirm, and stop.

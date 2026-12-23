@@ -10,7 +10,7 @@
 //     server, verifies the v4.0 MCP-SCOPED-01..03 contract:
 //       1. Env-var precedence (BOT_TOKEN beats API_KEY when both set)
 //       2. Legacy fallback (API_KEY emits Bearer when BOT_TOKEN unset)
-//       3. Fail-OPEN on /api/v1/bot/me/tools outage (all 10 tools register)
+//       3. Fail-OPEN on /api/v1/bot/me/tools outage (all 11 tools register)
 //
 // Exits 0 on success, 1 on first failure.
 //
@@ -28,6 +28,7 @@ import { dirname, resolve, join } from "node:path";
 import { once } from "node:events";
 import { copyFileSync, mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { startFakeStreamServer, cursorFor } from "./fake-stream-server.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -105,10 +106,6 @@ function makeMockServer({
   // v4.0 Phase 337 additions
   botMeResponse = null,
   botMeStatus = 200,
-  updatesResponse = null,
-  updatesStatus = 200,
-  ackResponse = { acked: 1, cursor: "advanced" },
-  ackStatus = 200,
   // v5.0/P6 additions
   sendResponse = { ok: true, id: "msg_mock_1" },
   sendStatus = 200,
@@ -116,16 +113,17 @@ function makeMockServer({
   actionsStatus = 200,
   patchBotMeResponse = null,
   patchBotMeStatus = 200,
+  // chatlytics#2046
+  historyResponse = null,
+  historyStatus = 200,
   // v5.0/P10 additions
   pairingsResponse = null,
   pairingsStatus = 404,  // default 404 = endpoint not yet live (fail-open)
 }) {
   // toolsResponse: object to return as JSON for GET /api/v1/bot/me/tools
-  //   null + toolsStatus 200 → return { tools: [...10 default tools...] }
+  //   null + toolsStatus 200 → return { tools: [...10 default tools...] (an older server: no history tool) }
   // toolsStatus: HTTP status for /bot/me/tools
   // botMeResponse: body for GET /api/v1/bot/me (Phase 337); null → default identity
-  // updatesResponse: body for GET /api/v1/bot/updates (Phase 337); null → default
-  // ackResponse: body for POST /api/v1/bot/updates/ack (Phase 337); default {acked:1}
   // pairingsResponse: body for GET /api/v1/bot/me/pairings (v5.0/P10); null → default
   // pairingsStatus: HTTP status for /bot/me/pairings (default 404 = not yet live)
   return new Promise((res) => {
@@ -211,27 +209,6 @@ function makeMockServer({
           return;
         }
 
-        // /api/v1/bot/updates — long-poll GET (Phase 337)
-        if (pathOnly === "/api/v1/bot/updates" && req.method === "GET") {
-          response.statusCode = updatesStatus;
-          response.setHeader("Content-Type", "application/json");
-          if (updatesStatus !== 200) {
-            response.end(JSON.stringify({ error: "mock_failure" }));
-            return;
-          }
-          const body = updatesResponse ?? { envelopes: [], cursor: "empty" };
-          response.end(JSON.stringify(body));
-          return;
-        }
-
-        // /api/v1/bot/updates/ack — POST ack (Phase 337)
-        if (pathOnly === "/api/v1/bot/updates/ack" && req.method === "POST") {
-          response.statusCode = ackStatus;
-          response.setHeader("Content-Type", "application/json");
-          response.end(JSON.stringify(ackResponse));
-          return;
-        }
-
         // /api/v1/bot/me PATCH — self-config (v5.0/P6 chatlytics_configure)
         if (pathOnly === "/api/v1/bot/me" && req.method === "PATCH") {
           response.statusCode = patchBotMeStatus;
@@ -269,6 +246,14 @@ function makeMockServer({
           return;
         }
 
+        // /api/v1/daily-summary/history (chatlytics#2046)
+        if (pathOnly === "/api/v1/daily-summary/history" && req.method === "GET") {
+          response.statusCode = historyStatus;
+          response.setHeader("Content-Type", "application/json");
+          response.end(JSON.stringify(historyResponse ?? { summaries: [], next_cursor: null, retention_days: 30 }));
+          return;
+        }
+
         // /health — used by chatlytics_health tool
         if (pathOnly === "/health" && req.method === "GET") {
           response.statusCode = 200;
@@ -280,14 +265,6 @@ function makeMockServer({
         response.statusCode = 404;
         response.end("not_found");
       });
-    });
-    // v3.0.0: this mock is a server WITHOUT the bot stream — answer the
-    // WebSocket upgrade the way chatlytics does with the stream flag off
-    // (404), so chatlytics_poll takes the auto long-poll fallback and the
-    // v2.x long-poll assertions below keep exercising that exact path.
-    server.on("upgrade", (req, socket) => {
-      captureLog.push({ method: "UPGRADE", path: req.url.split("?")[0], url: req.url, authorization: req.headers.authorization });
-      socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     });
     server.listen(0, "127.0.0.1", () => {
       const port = server.address().port;
@@ -303,8 +280,8 @@ async function driveBundle({
   // chatlytics_health (e.g. { name: "chatlytics_poll", arguments: {...} }).
   customToolCall = null,
   // Phase 337: time to wait after issuing tools/call so the server has time
-  // to respond and the mock captures the request. Long-poll ack/get requires
-  // more time than chatlytics_health.
+  // to respond and the mock captures the request. chatlytics_poll needs more
+  // time than chatlytics_health.
   postCallWaitMs = 800,
 }) {
   const captureLog = []; // collected by the mock; the caller wires this in
@@ -492,11 +469,11 @@ async function assertFailOpenOnCatalogOutage() {
     }
     const toolNames = parseToolsList(result.stdout);
     if (!toolNames) fail(`fail-open: tools/list response not found in stdout. stdout=${result.stdout.slice(0, 600)}`);
-    // Phase 337: 8 → 9 (chatlytics_poll). v5.0/P6: 9 → 10 (chatlytics_configure).
-    if (toolNames.length !== 10) {
-      fail(`fail-open: tools/list returned ${toolNames.length} tools, expected 10. names=${JSON.stringify(toolNames)}`);
+    // Phase 337: 8 → 9 (chatlytics_poll). v5.0/P6: 9 → 10 (chatlytics_configure). chatlytics#2046: 11.
+    if (toolNames.length !== 11) {
+      fail(`fail-open: tools/list returned ${toolNames.length} tools, expected 11. names=${JSON.stringify(toolNames)}`);
     }
-    ok(`fail-OPEN: /bot/me/tools 503 → 10 tools registered (${toolNames.join(", ")})`);
+    ok(`fail-OPEN: /bot/me/tools 503 → 11 tools registered (${toolNames.join(", ")})`);
   } finally {
     server.close();
   }
@@ -570,125 +547,51 @@ async function assertBotMeFailOpen() {
   }
 }
 
-// --- Assertion 6: chatlytics_poll passthrough — Bearer + querystring + envelope ---
+// --- Assertion 6: chatlytics_poll over the bot stream — Bearer + envelope + cursor ---
 async function assertPollToolEnvelope() {
-  const captureLog = [];
-  const { server, port } = await makeMockServer({
-    captureLog,
-    updatesResponse: {
-      envelopes: [{ seq: 1, from: "972544329000@c.us", text: "hi" }],
-      cursor: "cur1",
-    },
-  });
+  const fake = await startFakeStreamServer();
   const BOT_TOKEN = "sk_bot_POLL_ENV_TOKEN_42";
+  fake.enqueue({ seq: 1, from: "972544329000@c.us", text: "hi" });
 
   try {
     const result = await driveBundle({
       env: {
-        CHATLYTICS_API_URL: `http://127.0.0.1:${port}`,
+        CHATLYTICS_API_URL: fake.url,
         CHATLYTICS_BOT_TOKEN: BOT_TOKEN,
       },
       customToolCall: {
         name: "chatlytics_poll",
-        arguments: { cursor: "prev", timeout_ms: 5000 },
+        arguments: { timeout_ms: 5000 },
       },
       postCallWaitMs: 1500,
     });
-    // v3.0.0: the stream is tried FIRST (bearer in the header, never the URL);
-    // the 404 is what routes this call to the long-poll fallback.
-    const upIdx = captureLog.findIndex((r) => r.method === "UPGRADE" && r.path === "/api/v1/bot/stream");
-    if (upIdx < 0) fail(`poll-envelope: no WebSocket upgrade to /api/v1/bot/stream was attempted. capture=${JSON.stringify(captureLog.map(c => `${c.method} ${c.url}`))}`);
-    if (captureLog[upIdx].authorization !== `Bearer ${BOT_TOKEN}`) fail(`poll-envelope: stream upgrade missing Bearer header`);
-    if (captureLog[upIdx].url.includes(BOT_TOKEN)) fail(`poll-envelope: INV-02 — bot token in the stream URL`);
-    const updReq = captureLog.find((r) => r.path === "/api/v1/bot/updates" && r.method === "GET");
-    if (!updReq) fail(`poll-envelope: GET /api/v1/bot/updates was not called. capture=${JSON.stringify(captureLog.map(c => c.url))}`);
-    if (captureLog.indexOf(updReq) < upIdx) fail(`poll-envelope: long-poll ran before the stream probe`);
-    if (updReq.authorization !== `Bearer ${BOT_TOKEN}`) {
-      fail(`poll-envelope: /bot/updates Authorization expected 'Bearer ${BOT_TOKEN}', got '${updReq.authorization}'`);
-    }
-    if (!updReq.url.includes("cursor=prev")) {
-      fail(`poll-envelope: /bot/updates url missing 'cursor=prev'. url=${updReq.url}`);
-    }
-    if (!updReq.url.includes("timeout_ms=5000")) {
-      fail(`poll-envelope: /bot/updates url missing 'timeout_ms=5000'. url=${updReq.url}`);
-    }
+    const up = fake.state.upgrades[0];
+    if (!up || up.url !== "/api/v1/bot/stream") fail(`poll-envelope: no WebSocket upgrade to /api/v1/bot/stream. got ${up?.url}`);
+    if (up.headers.authorization !== `Bearer ${BOT_TOKEN}`) fail(`poll-envelope: stream upgrade missing Bearer header`);
+    if (up.url.includes(BOT_TOKEN)) fail(`poll-envelope: INV-02 — bot token in the stream URL`);
+    if (fake.state.httpRequests.some((r) => r.url.startsWith("/api/v1/bot/updates"))) fail(`poll-envelope: the retired long-poll route was called`);
     const callResp = parseToolCallResponse(result.stdout);
-    if (!callResp || !callResp.result) {
+    if (!callResp || !callResp.result || callResp.result.isError) {
       fail(`poll-envelope: tools/call response missing or errored. stdout=${result.stdout.slice(0, 800)}`);
     }
-    const text = callResp.result.content?.[0]?.text || "";
-    if (!text.includes(`"cursor": "cur1"`)) {
-      fail(`poll-envelope: tool response text missing cursor=cur1. text=${text.slice(0, 400)}`);
-    }
-    ok("CC-V2-02 + v3.0.0: chatlytics_poll → stream probe 404 → GET /bot/updates with Bearer + querystring + envelope passthrough");
+    const body = JSON.parse(callResp.result.content?.[0]?.text || "{}");
+    if (body.envelopes?.[0]?.text !== "hi") fail(`poll-envelope: envelope not passed through. body=${JSON.stringify(body)}`);
+    if (body.cursor !== cursorFor(1)) fail(`poll-envelope: cursor expected ${cursorFor(1)}, got ${body.cursor}`);
+    ok("CC-V2-02 + v3.0.0: chatlytics_poll → bot stream with Bearer → envelope + cursor passthrough");
   } finally {
-    server.close();
-  }
-}
-
-// --- Assertion 7: ack issued BEFORE GET when chatlytics_poll is called with ack ---
-async function assertPollAckOrder() {
-  const captureLog = [];
-  const { server, port } = await makeMockServer({
-    captureLog,
-    updatesResponse: { envelopes: [], cursor: "after_ack" },
-  });
-  const BOT_TOKEN = "sk_bot_POLL_ACK_TOKEN_42";
-
-  try {
-    await driveBundle({
-      env: {
-        CHATLYTICS_API_URL: `http://127.0.0.1:${port}`,
-        CHATLYTICS_BOT_TOKEN: BOT_TOKEN,
-      },
-      customToolCall: {
-        name: "chatlytics_poll",
-        arguments: { ack: "old_cursor", cursor: "old_cursor", timeout_ms: 2000 },
-      },
-      postCallWaitMs: 1500,
-    });
-    // Find first ACK and first GET indices in captureLog.
-    const ackIdx = captureLog.findIndex(
-      (r) => r.path === "/api/v1/bot/updates/ack" && r.method === "POST"
-    );
-    const getIdx = captureLog.findIndex(
-      (r) => r.path === "/api/v1/bot/updates" && r.method === "GET"
-    );
-    if (ackIdx < 0) fail(`poll-ack-order: POST /bot/updates/ack was not called. capture=${JSON.stringify(captureLog.map(c => `${c.method} ${c.url}`))}`);
-    if (getIdx < 0) fail(`poll-ack-order: GET /bot/updates was not called.`);
-    if (ackIdx >= getIdx) {
-      fail(`poll-ack-order: ack (idx=${ackIdx}) MUST come BEFORE get (idx=${getIdx}).`);
-    }
-    // Validate ack body shape
-    const ackReq = captureLog[ackIdx];
-    let parsedBody;
-    try {
-      parsedBody = JSON.parse(ackReq.body);
-    } catch {
-      fail(`poll-ack-order: ack body is not JSON. raw=${ackReq.body}`);
-    }
-    if (parsedBody.cursor !== "old_cursor") {
-      fail(`poll-ack-order: ack body cursor expected 'old_cursor', got '${parsedBody.cursor}'`);
-    }
-    if (ackReq.authorization !== `Bearer ${BOT_TOKEN}`) {
-      fail(`poll-ack-order: ack Authorization expected 'Bearer ${BOT_TOKEN}', got '${ackReq.authorization}'`);
-    }
-    ok("CC-V2-02: chatlytics_poll(ack=...) → POST /bot/updates/ack BEFORE GET /bot/updates");
-  } finally {
-    server.close();
+    await fake.close();
   }
 }
 
 // --- Assertion 8: chatlytics_poll rejects api_key-only mode ---
 async function assertPollRejectsApiKeyMode() {
-  const captureLog = [];
-  const { server, port } = await makeMockServer({ captureLog });
+  const fake = await startFakeStreamServer();
   const API_KEY = "legacy_api_key_only_42";
 
   try {
     const result = await driveBundle({
       env: {
-        CHATLYTICS_API_URL: `http://127.0.0.1:${port}`,
+        CHATLYTICS_API_URL: fake.url,
         CHATLYTICS_BOT_TOKEN: "",
         CHATLYTICS_API_KEY: API_KEY,
       },
@@ -698,10 +601,10 @@ async function assertPollRejectsApiKeyMode() {
       },
       postCallWaitMs: 800,
     });
-    // /bot/updates MUST NOT be called in api_key mode
-    const updReq = captureLog.find((r) => r.path === "/api/v1/bot/updates");
-    if (updReq) {
-      fail(`poll-rejects-apikey: /bot/updates should NOT be called in api_key mode (got ${JSON.stringify(updReq)})`);
+    // Nothing inbound may be contacted in api_key mode
+    if (fake.state.upgrades.length) fail(`poll-rejects-apikey: the stream should NOT be opened in api_key mode`);
+    if (fake.state.httpRequests.some((r) => r.url.startsWith("/api/v1/bot/updates"))) {
+      fail(`poll-rejects-apikey: the retired long-poll route was called`);
     }
     const callResp = parseToolCallResponse(result.stdout);
     if (!callResp) fail(`poll-rejects-apikey: tools/call response not found in stdout=${result.stdout.slice(0, 600)}`);
@@ -716,7 +619,7 @@ async function assertPollRejectsApiKeyMode() {
     }
     ok("CC-V2-02: chatlytics_poll under api_key mode → isError with actionable migration hint");
   } finally {
-    server.close();
+    await fake.close();
   }
 }
 
@@ -1119,6 +1022,81 @@ async function assertBundlePortableEsm() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// chatlytics#2046 — chatlytics_daily_summary_history.
+// ---------------------------------------------------------------------------
+const HISTORY_TOOL = "chatlytics_daily_summary_history";
+const HISTORY_CATALOG = { tools: [{ name: HISTORY_TOOL, description: "x" }] };
+
+// Drive one history call against a fresh mock.
+async function callHistory({ args = {}, env = {}, mock = {} } = {}) {
+  const captureLog = [];
+  const { server, port } = await makeMockServer({ captureLog, toolsResponse: HISTORY_CATALOG, ...mock });
+  try {
+    const result = await driveBundle({
+      env: {
+        CHATLYTICS_API_URL: `http://127.0.0.1:${port}`,
+        CHATLYTICS_BOT_TOKEN: "sk_bot_HISTORY_TEST_TOKEN_42",
+        CHATLYTICS_API_KEY: "",
+        ...env,
+      },
+      customToolCall: { name: HISTORY_TOOL, arguments: args },
+      postCallWaitMs: 1200,
+    });
+    const resp = parseToolCallResponse(result.stdout);
+    return {
+      names: parseToolsList(result.stdout) ?? [],
+      isError: resp?.result?.isError === true,
+      text: resp?.result?.content?.[0]?.text ?? "",
+      requests: captureLog.filter((r) => r.path === "/api/v1/daily-summary/history"),
+    };
+  } finally {
+    server.close();
+  }
+}
+
+async function assertHistoryListedByCatalog() {
+  const on = await callHistory();
+  if (!on.names.includes(HISTORY_TOOL)) fail(`history: not listed although the catalog has it. names=${JSON.stringify(on.names)}`);
+  // The default mock catalog is an older server's: no history tool.
+  const off = await callHistory({ mock: { toolsResponse: null } });
+  if (off.names.length === 0 || off.names.includes(HISTORY_TOOL)) {
+    fail(`history: listed although the catalog lacks it. names=${JSON.stringify(off.names)}`);
+  }
+  if (off.requests.length) fail("history: a hidden tool reached the server");
+  ok("#2046: history tool listed only when the bot's catalog has it");
+}
+
+async function assertHistoryRequest() {
+  const none = await callHistory();
+  if (none.isError) fail(`history: call with no arguments errored: ${none.text}`);
+  if (none.requests[0]?.url !== "/api/v1/daily-summary/history") fail(`history: no-arg URL was ${none.requests[0]?.url}`);
+  if (JSON.parse(none.text).retention_days !== 30) fail(`history: response not passed through: ${none.text}`);
+  const all = await callHistory({
+    args: { day: "2026-03-02", subscription_id: "sub 1&x", limit: 3, cursor: "2026-03-02_wa" },
+  });
+  const want = "/api/v1/daily-summary/history?day=2026-03-02&subscription_id=sub+1%26x&limit=3&cursor=2026-03-02_wa";
+  if (all.requests[0]?.url !== want) fail(`history: URL was ${all.requests[0]?.url}, expected ${want}`);
+  if (all.requests[0].authorization !== "Bearer sk_bot_HISTORY_TEST_TOKEN_42") fail("history: Bearer header wrong");
+  ok("#2046: history tool sends GET with only the given parameters");
+}
+
+async function assertHistoryErrors() {
+  const old = await callHistory({ mock: { historyStatus: 404, historyResponse: { error: "not_found" } } });
+  if (!old.isError || !old.text.includes("does not have it yet")) fail(`history: 404 text was ${old.text}`);
+  const bad = await callHistory({ mock: { historyStatus: 400, historyResponse: { error: "invalid_day" } } });
+  if (!bad.isError || !bad.text.startsWith("HTTP 400:") || !bad.text.includes("invalid_day")) {
+    fail(`history: 400 not passed through: ${bad.text}`);
+  }
+  const apiKey = await callHistory({ env: { CHATLYTICS_BOT_TOKEN: "", CHATLYTICS_API_KEY: "legacy_key_history_42" } });
+  if (!apiKey.isError || !apiKey.text.includes("requires CHATLYTICS_BOT_TOKEN")) fail(`history: api_key text was ${apiKey.text}`);
+  if (apiKey.requests.length) fail("history: api_key mode reached the server");
+  const noAuth = await callHistory({ env: { CHATLYTICS_BOT_TOKEN: "", CHATLYTICS_API_KEY: "" } });
+  if (!noAuth.isError || !noAuth.text.includes("needs a bot token")) fail(`history: no-credential text was ${noAuth.text}`);
+  if (noAuth.requests.length) fail("history: no-credential mode reached the server");
+  ok("#2046: history errors (older server 404, pass-through, api_key, no credential)");
+}
+
 (async () => {
   await liveModeCheck();
   await assertBundlePortableEsm();
@@ -1128,7 +1106,6 @@ async function assertBundlePortableEsm() {
   await assertBotIdentityLog();
   await assertBotMeFailOpen();
   await assertPollToolEnvelope();
-  await assertPollAckOrder();
   await assertPollRejectsApiKeyMode();
   await assertSendUnifiedApiKeyMode();
   await assertSendApiKeyNoSessionSurfacesError();
@@ -1136,7 +1113,10 @@ async function assertBundlePortableEsm() {
   await assertConfigureRejectsApiKeyMode();
   await assertLoginSurfacesBotIdentity();
   await assertLoginPairings404FailOpen();
-  console.log("[smoke] PASS — 15 bundle-behavior assertions green");
+  await assertHistoryListedByCatalog();
+  await assertHistoryRequest();
+  await assertHistoryErrors();
+  console.log("[smoke] PASS — 17 bundle-behavior assertions green");
   process.exit(0);
 })().catch((e) => {
   fail(`unhandled error: ${e?.stack || e}`);

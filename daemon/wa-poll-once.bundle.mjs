@@ -3674,7 +3674,7 @@ var BACKOFF_CAP_MS = 3e4;
 var BACKOFF_BASE_MS = 500;
 var SUPERSEDED_BACKOFF_MS = 6e4;
 var SUPERSEDED_BACKOFF_CAP_MS = 3e5;
-var STREAM_REPROBE_MS = 6e5;
+var STREAM_FORCED_RETRY_MS = 6e4;
 var DEDUPE_MAX = 2e3;
 var DEDUPE_TTL_MS = 24 * 3600 * 1e3;
 var MAX_INFLIGHT_CEIL = 256;
@@ -3684,13 +3684,17 @@ var CLOSE_TOKEN_INVALID = 4401;
 var CLOSE_FORBIDDEN = 4403;
 var CLOSE_SUPERSEDED = 4409;
 var UNAVAILABLE_STATUSES = /* @__PURE__ */ new Set([404, 426]);
-var TRANSPORTS = /* @__PURE__ */ new Set(["auto", "stream", "longpoll"]);
+var TRANSPORTS = /* @__PURE__ */ new Set(["auto", "stream"]);
 function parseTransport(raw, warn = () => {
 }) {
   const v = String(raw ?? "").trim().toLowerCase();
   if (!v) return "auto";
   if (TRANSPORTS.has(v)) return v;
-  warn(`transport ${JSON.stringify(String(raw).slice(0, 40))} is not one of auto/stream/longpoll \u2014 using 'auto'`);
+  if (v === "longpoll") {
+    warn("CHATLYTICS_TRANSPORT=longpoll: the server has retired long-poll, so the bot stream is used instead \u2014 remove this setting");
+    return "auto";
+  }
+  warn(`transport ${JSON.stringify(String(raw).slice(0, 40))} is not one of auto/stream \u2014 using 'auto'`);
   return "auto";
 }
 var DedupeCache = class {
@@ -4038,6 +4042,8 @@ var API = (process.env.CHATLYTICS_API_URL && process.env.CHATLYTICS_API_URL.trim
 var DIR = path.join(os.homedir(), ".claude", "whatsapp-cc");
 var CURSOR_FILE = path.join(DIR, "poll-cursor.json");
 var LOCK_FILE = path.join(DIR, "listener.lock");
+var NO_ROUTE_FILE = path.join(DIR, "no-stream-route.json");
+var NO_ROUTE_REMEMBER_MS = 30 * 60 * 1e3;
 var owner = (process.argv[3] || "").trim();
 var cursor = (process.argv[2] || "").trim();
 if (!cursor) {
@@ -4067,17 +4073,6 @@ async function fetchT(url, ms, init) {
     return await fetch(url, { ...init, headers: { ...H, ...init && init.headers }, signal: ac.signal });
   } finally {
     clearTimeout(t);
-  }
-}
-async function ackCursor(cur) {
-  if (!cur) return;
-  try {
-    await fetchT(`${API}/api/v1/bot/updates/ack`, 8e3, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cursor: cur })
-    });
-  } catch {
   }
 }
 function isBadName(n) {
@@ -4118,52 +4113,8 @@ async function resolveName(jid) {
   return name;
 }
 var formatEnvelope2 = (env) => formatEnvelope(env, resolveName);
-async function pollOnce(cur) {
-  const params = { timeout_ms: 55e3 };
-  if (cur) params.cursor = cur;
-  const u = new URL(`${API}/api/v1/bot/updates`);
-  for (const [k, v] of Object.entries(params)) u.searchParams.set(k, String(v));
-  const res = await fetchT(u.toString(), 6e4);
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    return { lines: [], cursor: cur, count: 0, error: `http ${res.status} ${body.slice(0, 120)}` };
-  }
-  const p = await res.json();
-  const envelopes = Array.isArray(p.envelopes) ? p.envelopes : [];
-  const newCursor = typeof p.cursor === "string" ? p.cursor : cur;
-  try {
-    fs.writeFileSync(CURSOR_FILE, JSON.stringify({ cursor: newCursor, ts: Date.now() }));
-  } catch {
-  }
-  const lines = [];
-  for (const env of envelopes) {
-    try {
-      lines.push(await formatEnvelope2(env));
-    } catch {
-    }
-  }
-  return { lines, cursor: newCursor, count: lines.length };
-}
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-var POLL_INTERVAL_MS = 2e3;
-async function longPollLoop(deadline) {
-  await ackCursor(cursor);
-  while (Date.now() < deadline) {
-    heartbeat();
-    let res;
-    try {
-      res = await pollOnce(cursor);
-    } catch (e) {
-      return { lines: [], cursor, count: 0, error: String(e && e.message || e) };
-    }
-    cursor = res.cursor;
-    if (res.count > 0) return res;
-    if (res.error) return res;
-    await sleep(POLL_INTERVAL_MS);
-  }
-  return null;
-}
-var VERSION = "3.0.0";
+var VERSION = "3.2.0";
 var QUIET_MS = 400;
 var COALESCE_MAX_MS = 2e3;
 var DAEMON_MAX_INFLIGHT = 64;
@@ -4182,6 +4133,26 @@ function saveState(cur, dedupe) {
   } catch {
   }
 }
+function seenNoRouteRecently() {
+  try {
+    return Date.now() - JSON.parse(fs.readFileSync(NO_ROUTE_FILE, "utf8")).ts < NO_ROUTE_REMEMBER_MS;
+  } catch {
+    return false;
+  }
+}
+function rememberNoRoute() {
+  try {
+    if (!fs.existsSync(DIR)) fs.mkdirSync(DIR, { recursive: true });
+    fs.writeFileSync(NO_ROUTE_FILE, JSON.stringify({ ts: Date.now() }));
+  } catch {
+  }
+}
+function forgetNoRoute() {
+  try {
+    fs.rmSync(NO_ROUTE_FILE, { force: true });
+  } catch {
+  }
+}
 function writeStdout(line) {
   return new Promise((resolve) => {
     try {
@@ -4191,7 +4162,7 @@ function writeStdout(line) {
     }
   });
 }
-async function streamSession(deadline, dedupe) {
+async function streamSession(deadline, dedupe, onConnected) {
   let attempt = 0;
   let supersededStreak = 0;
   while (Date.now() < deadline) {
@@ -4244,6 +4215,7 @@ async function streamSession(deadline, dedupe) {
       caps: [],
       maxInflight: DAEMON_MAX_INFLIGHT,
       signal: ac.signal,
+      onOpen: onConnected,
       onEnv: (frame, conn) => {
         if (delivered || flushing) return;
         if (typeof frame.cursor !== "string" || !frame.cursor) return;
@@ -4287,28 +4259,33 @@ async function main() {
   if (!TOKEN) {
     return { lines: [], cursor, count: 0, error: "CHATLYTICS_BOT_TOKEN not set" };
   }
-  const transport = parseTransport(process.env.CHATLYTICS_TRANSPORT);
+  parseTransport(process.env.CHATLYTICS_TRANSPORT, (m) => process.stderr.write(`[wa-poll-once] ${m}
+`));
   const deadline = Date.now() + MAX_MS;
-  if (transport === "longpoll") {
-    return await longPollLoop(deadline) || { lines: [], cursor, count: 0, idle: true };
-  }
   const dedupe = new DedupeCache();
   dedupe.load(loadState().ids);
+  let noRouteError = null;
+  const onConnected = () => {
+    noRouteError = null;
+    forgetNoRoute();
+  };
   while (Date.now() < deadline) {
-    const r = await streamSession(deadline, dedupe);
+    const r = await streamSession(deadline, dedupe, onConnected);
     if (r.kind === "delivered") return null;
     if (r.kind === "deadline") break;
     if (r.kind === "auth") {
-      return { lines: [], cursor, count: 0, error: `stream rejected the bot token (${r.detail}) \u2014 verify CHATLYTICS_BOT_TOKEN, or resume the bot at https://app.chatlytics.ai` };
+      return { lines: [], cursor, count: 0, error: `stream rejected the bot token (${r.detail}) \u2014 verify CHATLYTICS_BOT_TOKEN, or resume the bot at https://app.chatlytics.ai. The inbox listener has stopped and does not start again by itself: once that is fixed, restart the session or ask Claude to start the WhatsApp inbox again` };
     }
     if (r.kind === "unavailable") {
-      if (transport === "stream") {
-        return { lines: [], cursor, count: 0, error: `CHATLYTICS_TRANSPORT=stream but the server has no stream route (HTTP ${r.status}); set CHATLYTICS_TRANSPORT=auto to use long-poll` };
-      }
-      const res = await longPollLoop(Math.min(deadline, Date.now() + STREAM_REPROBE_MS));
-      if (res) return res;
+      noRouteError = `the server has no stream route (HTTP ${r.status}), so no messages can be received`;
+      const repeat = seenNoRouteRecently();
+      rememberNoRoute();
+      if (!repeat) break;
+      heartbeat();
+      await sleep(Math.min(STREAM_FORCED_RETRY_MS, Math.max(0, deadline - Date.now())));
     }
   }
+  if (noRouteError) return { lines: [], cursor, count: 0, error: noRouteError };
   return { lines: [], cursor, count: 0, idle: true };
 }
 try {

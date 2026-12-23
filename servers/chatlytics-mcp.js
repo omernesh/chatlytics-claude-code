@@ -84,7 +84,7 @@ async function callApi(method, path, body) {
 
 // v4.0 MCP-SCOPED-03 (Phase 334) — fetch the bot's filtered tool catalog at
 // startup. Fail-OPEN policy: when bot-token mode is active but the endpoint
-// is unreachable, register ALL 8 tools. P327 checkBotScope at REST dispatch
+// is unreachable, register ALL tools. P327 checkBotScope at REST dispatch
 // (api-v1.ts) remains the security boundary, so a permissive catalog cannot
 // grant a bot extra capabilities. UX trade: operator visibility may temporarily
 // widen during a chatlytics outage. DO NOT switch to fail-CLOSED without
@@ -115,7 +115,7 @@ async function fetchAllowedTools() {
 const allowed = await fetchAllowedTools();
 const allow = (name) => allowed === null || allowed.has(name);
 if (allowed !== null) {
-  console.error(`[chatlytics-mcp] Filtered tool catalog: ${allowed.size}/10 tools allowed (${[...allowed].join(", ")})`);
+  console.error(`[chatlytics-mcp] Filtered tool catalog: ${allowed.size}/11 tools allowed (${[...allowed].join(", ")})`);
 }
 
 // v4.0 CC-V2-01 (Phase 337) — verify bot identity at boot. Bot-token mode
@@ -197,17 +197,17 @@ async function fetchBotPairings() {
   }
 }
 
-// v4.0 CC-V2-02 (Phase 337) — long-poll inbound knobs. Clamped client-side
-// to MAX so callers never send a value the server would clip anyway.
-const DEFAULT_LONGPOLL_TIMEOUT_MS = 25_000;
-const MAX_LONGPOLL_TIMEOUT_MS = 60_000;
-const MIN_LONGPOLL_TIMEOUT_MS = 1_000;
-function clampLongPollTimeout(value) {
-  const n = typeof value === "number" && Number.isFinite(value) ? value : DEFAULT_LONGPOLL_TIMEOUT_MS;
-  return Math.min(Math.max(MIN_LONGPOLL_TIMEOUT_MS, n), MAX_LONGPOLL_TIMEOUT_MS);
+// v4.0 CC-V2-02 (Phase 337) — how long one chatlytics_poll call may wait,
+// clamped so a call never blocks indefinitely.
+const DEFAULT_POLL_TIMEOUT_MS = 25_000;
+const MAX_POLL_TIMEOUT_MS = 60_000;
+const MIN_POLL_TIMEOUT_MS = 1_000;
+function clampPollTimeout(value) {
+  const n = typeof value === "number" && Number.isFinite(value) ? value : DEFAULT_POLL_TIMEOUT_MS;
+  return Math.min(Math.max(MIN_POLL_TIMEOUT_MS, n), MAX_POLL_TIMEOUT_MS);
 }
 
-const server = new McpServer({ name: "chatlytics", version: "3.1.1" });
+const server = new McpServer({ name: "chatlytics", version: "3.2.0" });
 
 // Detect WhatsApp JID-shaped strings. WAHA uses 4 suffix families:
 //   <phone>@c.us           — 1:1 contacts
@@ -473,7 +473,7 @@ if (allow("chatlytics_health")) {
       try {
         const result = await callApi("GET", "/health");
         // v3.0.0: report this plugin's inbound transport next to the server
-        // health (stream / longpoll / idle / stopped). No secrets — no token,
+        // health (stream / starting / idle / stopped). No secrets — no token,
         // no fingerprint beyond the server's conn_id.
         const body = result && typeof result === "object" && !Array.isArray(result) ? { ...result, inbound: inboundStatus() } : { health: result, inbound: inboundStatus() };
         return { content: [{ type: "text", text: JSON.stringify(body, null, 2) }] };
@@ -674,25 +674,18 @@ if (allow("chatlytics_dispatch")) {
 //     server-side position (+ our own) wins.
 //   - `timeout_ms` bounds how long the call waits for the buffer.
 //
-// CHATLYTICS_TRANSPORT = auto (default) | stream | longpoll.
-//   auto     — stream; falls back to long-poll ONLY when the upgrade answers
-//              404/426 (stream not enabled / old server) and re-probes every
-//              600 s. Transient refusals (503/429/409/5xx, network, 1013) are
-//              retried with backoff — never a fallback.
-//   stream   — stream only; 404/426 is reported as an error.
-//   longpoll — the v2.x behaviour, byte for byte (longPollOnce below).
+// CHATLYTICS_TRANSPORT = auto (default) | stream; both mean the stream. The
+// server has retired long-poll, so `longpoll` only logs a warning. A server
+// with no stream route (404/426) is reported as an error and retried.
+// Transient refusals (503/429/409/5xx, network, 1013) are retried with backoff.
 //
-// Long-poll endpoints (v2.x path, kept for `longpoll` and the auto fallback):
-//   GET  /api/v1/bot/updates        — blocks ≤ timeout_ms for new envelopes
-//   POST /api/v1/bot/updates/ack    — advances cursor for delivered envelopes
-//
-// Bot-token mode ONLY. The server-side routes are gated by
+// Bot-token mode ONLY. The server-side route is gated by
 // `resolveBotFromBearer` (P324) — an operator/admin api_key Bearer would 401.
 const TRANSPORT = parseTransport(process.env.CHATLYTICS_TRANSPORT, (m) => console.error(`[chatlytics-mcp] ${m}`));
 const STREAM_BUFFER_MAX = Number(process.env.CHATLYTICS_STREAM_BUFFER) || DEFAULT_BUFFER_MAX;
-const PLUGIN_VERSION = "3.1.1";
+const PLUGIN_VERSION = "3.2.0";
 // Settle bound for the FIRST poll: how long we wait for the initial stream
-// attempt to answer (hello, 404/426 → long-poll, or auth refusal).
+// attempt to answer (hello, 404/426, or auth refusal).
 const STREAM_SETTLE_MS = 10_000;
 // A stream that has not connected for this long turns an empty poll into an
 // error the model can relay (otherwise empty results look like silence).
@@ -722,99 +715,10 @@ const POLL_AUTH_ERROR = (status) =>
   `value from https://app.chatlytics.ai → Bots. If you rotated recently, ` +
   `the old token's 24h grace window may have expired.`;
 
-// v2.x long-poll path — UNCHANGED behaviour (transport: longpoll, or the
-// auto fallback while the stream is not enabled on the server).
-// Uses bespoke fetch (NOT callApi) because:
-//   - We need the longer AbortSignal window (timeout_ms + 5s buffer) to let
-//     the server's long-poll wait actually return; callApi's 30s default
-//     would clip a 60s wait.
-//   - We tolerate 200 with empty envelopes (long-poll timeout) as a normal
-//     return — no error.
-async function longPollOnce({ cursor, timeout_ms, ack }) {
-  // Best-effort ack first.
-  if (ack && typeof ack === "string" && ack.length > 0) {
-    try {
-      const ackRes = await fetch(`${API_URL}/api/v1/bot/updates/ack`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${BOT_TOKEN}`,
-        },
-        body: JSON.stringify({ cursor: ack }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!ackRes.ok) {
-        // Don't fail the poll over an ack hiccup — just log.
-        console.error(`[chatlytics-mcp] chatlytics_poll: ack returned HTTP ${ackRes.status} — proceeding with GET`);
-      }
-    } catch (e) {
-      console.error(`[chatlytics-mcp] chatlytics_poll: ack network error: ${e.message} — proceeding with GET`);
-    }
-  }
-
-  const tms = clampLongPollTimeout(timeout_ms);
-  const qs = new URLSearchParams();
-  if (cursor) qs.set("cursor", cursor);
-  qs.set("timeout_ms", String(tms));
-  const url = `${API_URL}/api/v1/bot/updates?${qs.toString()}`;
-
-  try {
-    const res = await fetch(url, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${BOT_TOKEN}` },
-      // Allow the server's clamped wait plus a 5s buffer so we don't
-      // race the server's response with our own AbortSignal.
-      signal: AbortSignal.timeout(tms + 5_000),
-    });
-    const text = await res.text();
-    let data;
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = text;
-    }
-    if (!res.ok) {
-      if (res.status === 401 || res.status === 403) {
-        return { isError: true, content: [{ type: "text", text: POLL_AUTH_ERROR(res.status) }] };
-      }
-      if (res.status === 400) {
-        // Most common case: invalid_cursor after rotation. Suggest restart.
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text",
-              text:
-                `Chatlytics returned HTTP 400 from /bot/updates — most often ` +
-                `'invalid_cursor' after a token rotation. Drop the cursor and ` +
-                `re-poll with no cursor (fresh start). Raw: ${typeof data === "string" ? data.slice(0, 200) : JSON.stringify(data).slice(0, 200)}`,
-            },
-          ],
-        };
-      }
-      return {
-        isError: true,
-        content: [
-          {
-            type: "text",
-            text: `HTTP ${res.status}: ${typeof data === "string" ? data : JSON.stringify(data)}`,
-          },
-        ],
-      };
-    }
-    return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
-  } catch (e) {
-    return {
-      isError: true,
-      content: [{ type: "text", text: `chatlytics_poll network error: ${e.message}` }],
-    };
-  }
-}
-
 // v3.0.0 stream path: serve from the background socket's buffer.
-async function streamPollOnce({ cursor, timeout_ms, ack }) {
+async function streamPollOnce({ cursor, timeout_ms }) {
   const started = Date.now();
-  const tms = clampLongPollTimeout(timeout_ms);
+  const tms = clampPollTimeout(timeout_ms);
   inbox.touch(cursor);
   if (!inbox.settled) await inbox.whenSettled(Math.min(tms, STREAM_SETTLE_MS));
   const stoppedResult = () => {
@@ -825,15 +729,8 @@ async function streamPollOnce({ cursor, timeout_ms, ack }) {
     }
     return { isError: true, content: [{ type: "text", text: `chatlytics_poll: inbound stopped — ${inbox.detail}` }] };
   };
-  if (inbox.transport === "longpoll") {
-    return longPollOnce({ cursor, timeout_ms, ack });
-  }
   if (inbox.transport === "stopped") return stoppedResult();
   await inbox.waitForEnvelopes(Math.max(0, tms - (Date.now() - started)));
-  if (inbox.transport === "longpoll") {
-    // Fell back while we waited (the server disabled the stream): serve this call over long-poll.
-    return longPollOnce({ cursor, timeout_ms: Math.max(1_000, tms - (Date.now() - started)), ack });
-  }
   // Rejected while we waited (e.g. 4401 right after hello). The buffer was
   // cleared with the socket, so there is nothing to hand over.
   if (inbox.transport === "stopped" && !inbox.hasDeliverable()) return stoppedResult();
@@ -863,13 +760,13 @@ async function streamPollOnce({ cursor, timeout_ms, ack }) {
 if (allow("chatlytics_poll")) {
   server.tool(
     "chatlytics_poll",
-    "Poll the Chatlytics long-poll endpoint for inbound WhatsApp messages addressed to your bot. Returns immediately with any queued envelopes, or blocks up to timeout_ms for new arrivals. Pass the `cursor` from the previous response to resume; pass `ack` (cursor) to advance the server-side delivery cursor in the same call. Requires CHATLYTICS_BOT_TOKEN (sk_bot_*) — bot-scoped endpoint.",
+    "Receive inbound WhatsApp messages addressed to your bot over the Chatlytics bot stream. Returns immediately with any queued envelopes, or blocks up to timeout_ms for new arrivals. Messages are acknowledged automatically when this tool returns them. Requires CHATLYTICS_BOT_TOKEN (sk_bot_*) — bot-scoped.",
     {
       cursor: z.string().optional().describe("Opaque cursor from a previous response. Omit on first call."),
-      timeout_ms: z.number().optional().describe(`Max ms to block waiting for new envelopes. Default ${DEFAULT_LONGPOLL_TIMEOUT_MS}, clamped [${MIN_LONGPOLL_TIMEOUT_MS}, ${MAX_LONGPOLL_TIMEOUT_MS}].`),
-      ack: z.string().optional().describe("Cursor of the latest envelope you've handled. If set, POSTs /bot/updates/ack BEFORE the GET. Best-effort — ack failures log but do not block. NOTE: pass the SAME value as `cursor` in the same call to ack-and-resume; passing `ack` without `cursor` will ack then re-poll from seq 0."),
+      timeout_ms: z.number().optional().describe(`Max ms to block waiting for new envelopes. Default ${DEFAULT_POLL_TIMEOUT_MS}, clamped [${MIN_POLL_TIMEOUT_MS}, ${MAX_POLL_TIMEOUT_MS}].`),
+      ack: z.string().optional().describe("Not needed: messages are acknowledged when they are returned. Accepted and ignored."),
     },
-    async ({ cursor, timeout_ms, ack }) => {
+    async ({ cursor, timeout_ms }) => {
       if (AUTH_MODE === "none") {
         return { isError: true, content: [{ type: "text", text: NO_TOKEN_PROMPT }] };
       }
@@ -880,7 +777,7 @@ if (allow("chatlytics_poll")) {
             {
               type: "text",
               text:
-                `chatlytics_poll requires CHATLYTICS_BOT_TOKEN (sk_bot_*) — long-poll ` +
+                `chatlytics_poll requires CHATLYTICS_BOT_TOKEN (sk_bot_*) — ` +
                 `inbound is bot-scoped (P335). The legacy CHATLYTICS_API_KEY operator ` +
                 `bearer cannot drive this endpoint. Provision a bot token at ` +
                 `https://app.chatlytics.ai → Bots, then add CHATLYTICS_BOT_TOKEN to your ` +
@@ -889,8 +786,7 @@ if (allow("chatlytics_poll")) {
           ],
         };
       }
-      if (TRANSPORT === "longpoll") return longPollOnce({ cursor, timeout_ms, ack });
-      return streamPollOnce({ cursor, timeout_ms, ack });
+      return streamPollOnce({ cursor, timeout_ms });
     }
   );
 }
@@ -1019,6 +915,58 @@ if (allow("chatlytics_configure")) {
         return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
       } catch (e) {
         return { isError: true, content: [{ type: "text", text: e.message }] };
+      }
+    }
+  );
+}
+
+// 11. Daily Summary history (chatlytics#2046): the last 30 days of this bot's
+// summaries. Read only, bot-token mode only. Only the arguments given are sent;
+// the server validates them.
+if (allow("chatlytics_daily_summary_history")) {
+  server.tool(
+    "chatlytics_daily_summary_history",
+    "Read this bot's Daily Summary history: the summaries generated in the last 30 days for chats on the bot's own connection, newest day first. Page with next_cursor. Read only: sends nothing. Requires CHATLYTICS_BOT_TOKEN (sk_bot_*) and the chatlytics_daily_summary_read permission.",
+    {
+      day: z.string().optional().describe("One day only, YYYY-MM-DD."),
+      subscription_id: z.string().optional().describe("One summary only."),
+      limit: z.number().optional().describe("Page size, 1 to 200 (default 50)."),
+      cursor: z.string().optional().describe("The next_cursor of the previous page, with the same filters."),
+    },
+    async ({ day, subscription_id, limit, cursor }) => {
+      if (AUTH_MODE === "none") {
+        return { isError: true, content: [{ type: "text", text: NO_TOKEN_PROMPT }] };
+      }
+      if (AUTH_MODE !== "bot_token") {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text:
+                `chatlytics_daily_summary_history requires CHATLYTICS_BOT_TOKEN (sk_bot_*) — ` +
+                `summary history is bot-scoped. The legacy CHATLYTICS_API_KEY operator ` +
+                `bearer cannot read it. Provision a bot token at ` +
+                `https://app.chatlytics.ai → Bots, then add CHATLYTICS_BOT_TOKEN to your ` +
+                `.claude/settings.json env block and restart Claude Code.`,
+            },
+          ],
+        };
+      }
+      const params = new URLSearchParams();
+      for (const [key, value] of Object.entries({ day, subscription_id, limit, cursor })) {
+        if (value !== undefined) params.set(key, String(value));
+      }
+      const qs = params.toString();
+      try {
+        const result = await callApi("GET", `/api/v1/daily-summary/history${qs ? `?${qs}` : ""}`);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      } catch (e) {
+        // The route never answers 404 itself, so a 404 is an older server.
+        const text = e.message.startsWith("HTTP 404:")
+          ? `Daily Summary history is not available: this Chatlytics server does not have it yet (${e.message.slice(0, 200)}).`
+          : e.message;
+        return { isError: true, content: [{ type: "text", text }] };
       }
     }
   );

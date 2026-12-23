@@ -88,7 +88,7 @@ Chatlytics needs a bot token (preferred) or a legacy admin api_key:
       node scripts/install.mjs --token sk_bot_your-token
   * Or set CHATLYTICS_BOT_TOKEN in your environment and re-run with no args.
   * Legacy fallback: --api-key <key> or CHATLYTICS_API_KEY (cannot drive
-    chatlytics_poll long-poll inbound; prefer a bot token).`);
+    chatlytics_poll inbound; prefer a bot token).`);
   process.exit(1);
 }
 
