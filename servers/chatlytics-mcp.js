@@ -207,7 +207,7 @@ function clampPollTimeout(value) {
   return Math.min(Math.max(MIN_POLL_TIMEOUT_MS, n), MAX_POLL_TIMEOUT_MS);
 }
 
-const server = new McpServer({ name: "chatlytics", version: "3.2.0" });
+const server = new McpServer({ name: "chatlytics", version: "3.2.1" });
 
 // Detect WhatsApp JID-shaped strings. WAHA uses 4 suffix families:
 //   <phone>@c.us           — 1:1 contacts
@@ -363,7 +363,7 @@ if (allow("chatlytics_read")) {
     "chatlytics_read",
     "Read recent messages from a WhatsApp chat. Accepts a JID (preferred) or a contact/group name (auto-resolved via search; ambiguous names return a picker error).",
     {
-      chatId: z.string().describe("Chat JID (e.g. 972544329000@c.us, 12036...@g.us) or a contact/group name to auto-resolve"),
+      chatId: z.string().describe("Chat JID (e.g. 15550100123@c.us, 12036...@g.us) or a contact/group name to auto-resolve"),
       limit: z.number().optional().default(10).describe("Number of messages to fetch (default 10)"),
     },
     async ({ chatId, limit }) => {
@@ -683,7 +683,7 @@ if (allow("chatlytics_dispatch")) {
 // `resolveBotFromBearer` (P324) — an operator/admin api_key Bearer would 401.
 const TRANSPORT = parseTransport(process.env.CHATLYTICS_TRANSPORT, (m) => console.error(`[chatlytics-mcp] ${m}`));
 const STREAM_BUFFER_MAX = Number(process.env.CHATLYTICS_STREAM_BUFFER) || DEFAULT_BUFFER_MAX;
-const PLUGIN_VERSION = "3.2.0";
+const PLUGIN_VERSION = "3.2.1";
 // Settle bound for the FIRST poll: how long we wait for the initial stream
 // attempt to answer (hello, 404/426, or auth refusal).
 const STREAM_SETTLE_MS = 10_000;

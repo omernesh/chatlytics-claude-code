@@ -1,6 +1,6 @@
 {
   "name": "chatlytics",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "description": "WhatsApp messaging for Claude Code via Chatlytics",
   "author": {
     "name": "Chatlytics",

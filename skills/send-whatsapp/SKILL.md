@@ -45,4 +45,4 @@ Report send errors plainly (don't swallow). If auth fails, point to the chatlyti
 
 ## Example
 - `/send-whatsapp dana call you in 10` → new message to Dana. → `✅ Sent to Dana: "call you in 10"` then stop.
-- `/send-whatsapp +972544329000 hey` → new message to that number.
+- `/send-whatsapp +15550100123 hey` → new message to that number.

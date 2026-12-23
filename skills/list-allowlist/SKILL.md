@@ -57,12 +57,12 @@ Print two grouped sections with counts, e.g.:
 🔓 Bot allow-list
 
 DM (3):
-  • Omer Nesher — 972544329000@c.us
-  • Sammie — 972555713995@c.us
-  • +972∙∙∙∙∙∙32 — 972506981332@c.us
+  • Alex Example — 15550100123@c.us
+  • Kim Example — 15550100124@c.us
+  • +1∙∙∙∙∙∙∙25 — 15550100125@c.us
 
 Groups (1):
-  • Sammie Test Group — 120363421825201386@g.us
+  • Example Group — 120363000000000001@g.us
 ```
 
 If a bucket is empty, show `DM (0): (none)` / `Groups (0): (none)`. If BOTH buckets are

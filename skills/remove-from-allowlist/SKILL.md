@@ -97,4 +97,4 @@ still shows the entry, say the removal did not take and show the current list.
   **dm** allow-list (his DMs no longer reach the bot).
 - `/remove-from-allowlist "Family Group" group` → removes the group `@g.us` from the
   **group** allow-list.
-- `/remove-from-allowlist 972555713995 dm` → removes `972555713995@c.us` from the dm bucket.
+- `/remove-from-allowlist 15550100124 dm` → removes `15550100124@c.us` from the dm bucket.

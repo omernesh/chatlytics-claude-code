@@ -142,7 +142,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // v3.0.0 stream path
 // ---------------------------------------------------------------------------
 
-const VERSION = '3.2.0';
+const VERSION = '3.2.1';
 // Coalesce a burst into one hand-off: print once the stream has been quiet for
 // QUIET_MS after the last new envelope (at most COALESCE_MAX_MS after the
 // first). A burst that fits the window is then handed off whole, so nothing is

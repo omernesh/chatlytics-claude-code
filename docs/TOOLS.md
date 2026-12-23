@@ -54,7 +54,7 @@ chatlytics_send(to, text, session?)
 chatlytics_read(chatId, limit?)   # limit defaults to 10
 ```
 
-Accepts a JID (`972544329000@c.us`, `1203...@g.us`, `...@lid`,
+Accepts a JID (`15550100123@c.us`, `1203...@g.us`, `...@lid`,
 `...@newsletter`) or a name (auto-resolved like `chatlytics_send`). Calls the
 `readMessages` action.
 
