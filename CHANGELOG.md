@@ -8,6 +8,13 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A retry no longer sends the same message twice** (chatlytics#2021). Every
+  `chatlytics_send` now carries a `request_id`, shown in the result; pass it
+  again to retry the same message. When the answer is slow or gets lost, the
+  tool asks the server what became of the send instead of reporting a failure.
+
 ## [3.2.1] — 2026-12-23
 
 ### Changed

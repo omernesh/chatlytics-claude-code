@@ -49,6 +49,7 @@ Use `chatlytics_send` with the recipient's name or phone number:
 - By name: `chatlytics_send(to: "Omer", text: "Hello!")`
 - By phone: `chatlytics_send(to: "15550100123", text: "Hello!")`
 - To group: `chatlytics_send(to: "Team Chat", text: "Meeting at 3pm")`
+- Retrying the same message: pass the `request_id` from the earlier result, so it is never sent twice. "Still sending" is not a failure: call again with that id after a few seconds.
 
 The system resolves names to WhatsApp IDs automatically.
 
