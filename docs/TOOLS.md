@@ -1,6 +1,6 @@
 # MCP Tool Reference (v2.2.0)
 
-The plugin registers **10 MCP tools**, all backed by the Chatlytics REST API.
+The plugin registers **11 MCP tools**, all backed by the Chatlytics REST API.
 Every request carries `Authorization: Bearer <credential>` where the credential
 is `CHATLYTICS_BOT_TOKEN` (preferred) or the legacy `CHATLYTICS_API_KEY` —
 see [AUTHENTICATION.md](./AUTHENTICATION.md).
@@ -8,7 +8,7 @@ see [AUTHENTICATION.md](./AUTHENTICATION.md).
 In bot-token mode the server may filter this catalog per bot: at startup the
 plugin calls `GET /api/v1/bot/me/tools` and registers only the tools the bot's
 `permission_scope` allows. If that endpoint is unreachable, the plugin
-**fails open** and registers all 10 tools (the server-side scope check at
+**fails open** and registers all 11 tools (the server-side scope check at
 dispatch time remains the security boundary).
 
 ## Summary
@@ -25,6 +25,7 @@ dispatch time remains the security boundary).
 | `chatlytics_dispatch` | Invoke any catalog action by name | `POST /api/v1/actions` | bot token or api_key (bot tokens are allowlist-scoped — see below) |
 | `chatlytics_poll` | Receive inbound messages | `wss://…/api/v1/bot/stream` | **bot token only** |
 | `chatlytics_configure` | Self-configure the bot (name, trigger, filters) | `PATCH /api/v1/bot/me` | **bot token only** |
+| `chatlytics_daily_summary_history` | Read the Daily Summaries of the last 30 days | `GET /api/v1/daily-summary/history` | **bot token only** |
 
 When no credential is configured at all (`AUTH_MODE === "none"`), every data
 tool short-circuits with a get-a-token onboarding prompt instead of a raw 401.
@@ -190,3 +191,22 @@ and DM/group access allow-lists (always allow-lists — the server rejects
 Identity and authority fields (session, account, default-bot status,
 `permission_scope`, the token itself) are **not** editable here — the server
 rejects them and the tool never sends them. **Bot-token only.**
+
+### chatlytics_daily_summary_history
+
+```
+chatlytics_daily_summary_history(day?, subscription_id?, limit?, cursor?)
+```
+
+Reads the Daily Summaries generated in the last 30 days, newest day first, for
+chats on the bot's own connection. It sends nothing.
+
+- `day` — one day only (`YYYY-MM-DD`).
+- `subscription_id` — one summary only.
+- `limit` — page size, 1 to 200 (default 50).
+- `cursor` — the previous page's `next_cursor`, with the same filters.
+
+Returns `{ summaries, next_cursor, retention_days }`. It needs the bot's
+`chatlytics_daily_summary_read` permission. A server that does not offer the
+history yet is reported as such. **Bot-token only.**
+

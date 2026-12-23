@@ -7,8 +7,8 @@ order:
 
 1. **`CHATLYTICS_BOT_TOKEN`** (preferred, v4.0+) — a per-bot `sk_bot_*`
    token. Identifies the **bot** to the server and is scoped to that bot's
-   `permission_scope`. Required for `chatlytics_poll` and
-   `chatlytics_configure`.
+   `permission_scope`. Required for `chatlytics_poll`,
+   `chatlytics_configure` and `chatlytics_daily_summary_history`.
 2. **`CHATLYTICS_API_KEY`** (legacy v3.37 fallback) — the shared
    operator/admin bearer. Still works for the 8 v3.37 tools, but cannot drive
    the bot-scoped endpoints (inbound bot stream, bot self-config).
@@ -68,7 +68,7 @@ In bot-token mode the server performs two startup calls:
 
 1. `GET /api/v1/bot/me/tools` — fetches the bot's filtered tool catalog and
    registers only the allowed tools. **Fail-open:** if the endpoint is
-   unreachable or malformed, all 10 tools register (the server-side scope
+   unreachable or malformed, all 11 tools register (the server-side scope
    check at dispatch time is the real security boundary, so a wide catalog
    can't grant extra capability).
 2. `GET /api/v1/bot/me` — verifies the token and logs the resolved identity

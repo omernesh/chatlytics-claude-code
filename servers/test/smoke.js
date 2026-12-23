@@ -10,7 +10,7 @@
 //     server, verifies the v4.0 MCP-SCOPED-01..03 contract:
 //       1. Env-var precedence (BOT_TOKEN beats API_KEY when both set)
 //       2. Legacy fallback (API_KEY emits Bearer when BOT_TOKEN unset)
-//       3. Fail-OPEN on /api/v1/bot/me/tools outage (all 10 tools register)
+//       3. Fail-OPEN on /api/v1/bot/me/tools outage (all 11 tools register)
 //
 // Exits 0 on success, 1 on first failure.
 //
@@ -113,12 +113,15 @@ function makeMockServer({
   actionsStatus = 200,
   patchBotMeResponse = null,
   patchBotMeStatus = 200,
+  // chatlytics#2046
+  historyResponse = null,
+  historyStatus = 200,
   // v5.0/P10 additions
   pairingsResponse = null,
   pairingsStatus = 404,  // default 404 = endpoint not yet live (fail-open)
 }) {
   // toolsResponse: object to return as JSON for GET /api/v1/bot/me/tools
-  //   null + toolsStatus 200 → return { tools: [...10 default tools...] }
+  //   null + toolsStatus 200 → return { tools: [...10 default tools...] (an older server: no history tool) }
   // toolsStatus: HTTP status for /bot/me/tools
   // botMeResponse: body for GET /api/v1/bot/me (Phase 337); null → default identity
   // pairingsResponse: body for GET /api/v1/bot/me/pairings (v5.0/P10); null → default
@@ -240,6 +243,14 @@ function makeMockServer({
             contacts: [{ chatId: "972500000000@c.us", name: "Mock Contact", type: "contact" }],
           };
           response.end(JSON.stringify(body));
+          return;
+        }
+
+        // /api/v1/daily-summary/history (chatlytics#2046)
+        if (pathOnly === "/api/v1/daily-summary/history" && req.method === "GET") {
+          response.statusCode = historyStatus;
+          response.setHeader("Content-Type", "application/json");
+          response.end(JSON.stringify(historyResponse ?? { summaries: [], next_cursor: null, retention_days: 30 }));
           return;
         }
 
@@ -458,11 +469,11 @@ async function assertFailOpenOnCatalogOutage() {
     }
     const toolNames = parseToolsList(result.stdout);
     if (!toolNames) fail(`fail-open: tools/list response not found in stdout. stdout=${result.stdout.slice(0, 600)}`);
-    // Phase 337: 8 → 9 (chatlytics_poll). v5.0/P6: 9 → 10 (chatlytics_configure).
-    if (toolNames.length !== 10) {
-      fail(`fail-open: tools/list returned ${toolNames.length} tools, expected 10. names=${JSON.stringify(toolNames)}`);
+    // Phase 337: 8 → 9 (chatlytics_poll). v5.0/P6: 9 → 10 (chatlytics_configure). chatlytics#2046: 11.
+    if (toolNames.length !== 11) {
+      fail(`fail-open: tools/list returned ${toolNames.length} tools, expected 11. names=${JSON.stringify(toolNames)}`);
     }
-    ok(`fail-OPEN: /bot/me/tools 503 → 10 tools registered (${toolNames.join(", ")})`);
+    ok(`fail-OPEN: /bot/me/tools 503 → 11 tools registered (${toolNames.join(", ")})`);
   } finally {
     server.close();
   }
@@ -1011,6 +1022,81 @@ async function assertBundlePortableEsm() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// chatlytics#2046 — chatlytics_daily_summary_history.
+// ---------------------------------------------------------------------------
+const HISTORY_TOOL = "chatlytics_daily_summary_history";
+const HISTORY_CATALOG = { tools: [{ name: HISTORY_TOOL, description: "x" }] };
+
+// Drive one history call against a fresh mock.
+async function callHistory({ args = {}, env = {}, mock = {} } = {}) {
+  const captureLog = [];
+  const { server, port } = await makeMockServer({ captureLog, toolsResponse: HISTORY_CATALOG, ...mock });
+  try {
+    const result = await driveBundle({
+      env: {
+        CHATLYTICS_API_URL: `http://127.0.0.1:${port}`,
+        CHATLYTICS_BOT_TOKEN: "sk_bot_HISTORY_TEST_TOKEN_42",
+        CHATLYTICS_API_KEY: "",
+        ...env,
+      },
+      customToolCall: { name: HISTORY_TOOL, arguments: args },
+      postCallWaitMs: 1200,
+    });
+    const resp = parseToolCallResponse(result.stdout);
+    return {
+      names: parseToolsList(result.stdout) ?? [],
+      isError: resp?.result?.isError === true,
+      text: resp?.result?.content?.[0]?.text ?? "",
+      requests: captureLog.filter((r) => r.path === "/api/v1/daily-summary/history"),
+    };
+  } finally {
+    server.close();
+  }
+}
+
+async function assertHistoryListedByCatalog() {
+  const on = await callHistory();
+  if (!on.names.includes(HISTORY_TOOL)) fail(`history: not listed although the catalog has it. names=${JSON.stringify(on.names)}`);
+  // The default mock catalog is an older server's: no history tool.
+  const off = await callHistory({ mock: { toolsResponse: null } });
+  if (off.names.length === 0 || off.names.includes(HISTORY_TOOL)) {
+    fail(`history: listed although the catalog lacks it. names=${JSON.stringify(off.names)}`);
+  }
+  if (off.requests.length) fail("history: a hidden tool reached the server");
+  ok("#2046: history tool listed only when the bot's catalog has it");
+}
+
+async function assertHistoryRequest() {
+  const none = await callHistory();
+  if (none.isError) fail(`history: call with no arguments errored: ${none.text}`);
+  if (none.requests[0]?.url !== "/api/v1/daily-summary/history") fail(`history: no-arg URL was ${none.requests[0]?.url}`);
+  if (JSON.parse(none.text).retention_days !== 30) fail(`history: response not passed through: ${none.text}`);
+  const all = await callHistory({
+    args: { day: "2026-03-02", subscription_id: "sub 1&x", limit: 3, cursor: "2026-03-02_wa" },
+  });
+  const want = "/api/v1/daily-summary/history?day=2026-03-02&subscription_id=sub+1%26x&limit=3&cursor=2026-03-02_wa";
+  if (all.requests[0]?.url !== want) fail(`history: URL was ${all.requests[0]?.url}, expected ${want}`);
+  if (all.requests[0].authorization !== "Bearer sk_bot_HISTORY_TEST_TOKEN_42") fail("history: Bearer header wrong");
+  ok("#2046: history tool sends GET with only the given parameters");
+}
+
+async function assertHistoryErrors() {
+  const old = await callHistory({ mock: { historyStatus: 404, historyResponse: { error: "not_found" } } });
+  if (!old.isError || !old.text.includes("does not have it yet")) fail(`history: 404 text was ${old.text}`);
+  const bad = await callHistory({ mock: { historyStatus: 400, historyResponse: { error: "invalid_day" } } });
+  if (!bad.isError || !bad.text.startsWith("HTTP 400:") || !bad.text.includes("invalid_day")) {
+    fail(`history: 400 not passed through: ${bad.text}`);
+  }
+  const apiKey = await callHistory({ env: { CHATLYTICS_BOT_TOKEN: "", CHATLYTICS_API_KEY: "legacy_key_history_42" } });
+  if (!apiKey.isError || !apiKey.text.includes("requires CHATLYTICS_BOT_TOKEN")) fail(`history: api_key text was ${apiKey.text}`);
+  if (apiKey.requests.length) fail("history: api_key mode reached the server");
+  const noAuth = await callHistory({ env: { CHATLYTICS_BOT_TOKEN: "", CHATLYTICS_API_KEY: "" } });
+  if (!noAuth.isError || !noAuth.text.includes("needs a bot token")) fail(`history: no-credential text was ${noAuth.text}`);
+  if (noAuth.requests.length) fail("history: no-credential mode reached the server");
+  ok("#2046: history errors (older server 404, pass-through, api_key, no credential)");
+}
+
 (async () => {
   await liveModeCheck();
   await assertBundlePortableEsm();
@@ -1027,7 +1113,10 @@ async function assertBundlePortableEsm() {
   await assertConfigureRejectsApiKeyMode();
   await assertLoginSurfacesBotIdentity();
   await assertLoginPairings404FailOpen();
-  console.log("[smoke] PASS — 14 bundle-behavior assertions green");
+  await assertHistoryListedByCatalog();
+  await assertHistoryRequest();
+  await assertHistoryErrors();
+  console.log("[smoke] PASS — 17 bundle-behavior assertions green");
   process.exit(0);
 })().catch((e) => {
   fail(`unhandled error: ${e?.stack || e}`);

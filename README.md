@@ -8,10 +8,10 @@ Give your Claude Code agent WhatsApp messaging superpowers via the
 
 The plugin ships:
 
-- **10 MCP tools** — `chatlytics_send`, `chatlytics_read`, `chatlytics_search`,
+- **11 MCP tools** — `chatlytics_send`, `chatlytics_read`, `chatlytics_search`,
   `chatlytics_directory`, `chatlytics_actions`, `chatlytics_health`,
   `chatlytics_login`, `chatlytics_dispatch`, `chatlytics_poll`,
-  `chatlytics_configure`.
+  `chatlytics_configure`, `chatlytics_daily_summary_history`.
 - **A skill** that teaches Claude Code when and how to use WhatsApp.
 - **WhatsApp inbox** — real-time inbound delivery via a session-driven background
   listener + 4 companion skills (`/whatsapp`, `/reply-whatsapp`, `/send-whatsapp`,
@@ -236,7 +236,7 @@ State lives in `~/.claude/whatsapp-cc/` (lock, cursor). Requires `CHATLYTICS_BOT
 
 ## MCP tools
 
-The plugin ships 10 MCP tools:
+The plugin ships 11 MCP tools:
 
 | Tool | What it does |
 |------|-------------|
@@ -250,6 +250,7 @@ The plugin ships 10 MCP tools:
 | `chatlytics_dispatch` | Invoke any action by name (polls, reactions, media, groups, labels…) |
 | `chatlytics_poll` | Receive inbound messages (bot stream; bot token required) |
 | `chatlytics_configure` | Self-configure the bot (trigger, access policy, display name…) |
+| `chatlytics_daily_summary_history` | Read the Daily Summaries of the last 30 days (bot token required) |
 
 `chatlytics_send` and `chatlytics_read` accept either a JID
 (`972544329000@c.us`, `120363...@g.us`) or a contact/group name — names are

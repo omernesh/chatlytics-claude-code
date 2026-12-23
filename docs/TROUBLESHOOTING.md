@@ -41,9 +41,9 @@ The MCP server logs to stderr at boot (visible in Claude Code's MCP logs):
 - `Bot identity: <name> (fp=<8-char>)` — bot-token verification succeeded
   (`GET /api/v1/bot/me`). A 401/403 here logs a rotate-token instruction but
   does **not** kill the server — run `chatlytics_login` to confirm.
-- `Filtered tool catalog: N/10 tools allowed (...)` — the bot's
+- `Filtered tool catalog: N/11 tools allowed (...)` — the bot's
   `permission_scope` trimmed the tool list via `GET /api/v1/bot/me/tools`.
-  If that endpoint is down you'll see a fail-open warning and all 10 tools.
+  If that endpoint is down you'll see a fail-open warning and all 11 tools.
 
 The raw token never appears in any log line — only the 8-char fingerprint
 (INV-02).

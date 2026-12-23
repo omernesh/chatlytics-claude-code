@@ -16,7 +16,8 @@ The plugin reads its bearer credential with this precedence:
    server (scoped to its `permission_scope`). Required for `chatlytics_poll`.
 2. **`CHATLYTICS_API_KEY`** (legacy v3.37 fallback) — operator/admin bearer.
    Still works for the 8 v3.37 tools but cannot drive the bot-scoped tools
-   (`chatlytics_poll`, `chatlytics_configure`).
+   (`chatlytics_poll`, `chatlytics_configure`,
+   `chatlytics_daily_summary_history`).
 
 The plugin verifies its identity at boot via `GET /api/v1/bot/me` (bot-token
 mode only) and logs `Bot identity: <display_name> (fp=<8-char>)`. INV-02 —
@@ -40,6 +41,7 @@ need to set it. Just set `CHATLYTICS_BOT_TOKEN` for the standard setup.
 | `chatlytics_dispatch` | User asks for any action beyond send/read/search (groups, polls, reactions, labels, media, presence, etc.) |
 | `chatlytics_poll` | Receive inbound WhatsApp messages (bot stream, webhook-less). Requires `CHATLYTICS_BOT_TOKEN`. |
 | `chatlytics_configure` | User wants to change the bot's own display name, trigger word, message prefix/suffix, keyword filter, or DM/group allow-lists. Requires `CHATLYTICS_BOT_TOKEN`. |
+| `chatlytics_daily_summary_history` | User asks what was in the daily summaries of the last 30 days (`day`, `subscription_id`, `limit`, `cursor`; follow `next_cursor`). Reads only, sends nothing. Requires `CHATLYTICS_BOT_TOKEN`. |
 
 ## How to Send Messages
 

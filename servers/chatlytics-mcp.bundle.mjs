@@ -25389,7 +25389,7 @@ async function fetchAllowedTools() {
 var allowed = await fetchAllowedTools();
 var allow = (name) => allowed === null || allowed.has(name);
 if (allowed !== null) {
-  console.error(`[chatlytics-mcp] Filtered tool catalog: ${allowed.size}/10 tools allowed (${[...allowed].join(", ")})`);
+  console.error(`[chatlytics-mcp] Filtered tool catalog: ${allowed.size}/11 tools allowed (${[...allowed].join(", ")})`);
 }
 async function fetchBotIdentity() {
   if (AUTH_MODE !== "bot_token") return null;
@@ -25933,6 +25933,46 @@ if (allow("chatlytics_configure")) {
         return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
       } catch (e) {
         return { isError: true, content: [{ type: "text", text: e.message }] };
+      }
+    }
+  );
+}
+if (allow("chatlytics_daily_summary_history")) {
+  server.tool(
+    "chatlytics_daily_summary_history",
+    "Read this bot's Daily Summary history: the summaries generated in the last 30 days for chats on the bot's own connection, newest day first. Page with next_cursor. Read only: sends nothing. Requires CHATLYTICS_BOT_TOKEN (sk_bot_*) and the chatlytics_daily_summary_read permission.",
+    {
+      day: external_exports.string().optional().describe("One day only, YYYY-MM-DD."),
+      subscription_id: external_exports.string().optional().describe("One summary only."),
+      limit: external_exports.number().optional().describe("Page size, 1 to 200 (default 50)."),
+      cursor: external_exports.string().optional().describe("The next_cursor of the previous page, with the same filters.")
+    },
+    async ({ day, subscription_id, limit, cursor }) => {
+      if (AUTH_MODE === "none") {
+        return { isError: true, content: [{ type: "text", text: NO_TOKEN_PROMPT }] };
+      }
+      if (AUTH_MODE !== "bot_token") {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `chatlytics_daily_summary_history requires CHATLYTICS_BOT_TOKEN (sk_bot_*) \u2014 summary history is bot-scoped. The legacy CHATLYTICS_API_KEY operator bearer cannot read it. Provision a bot token at https://app.chatlytics.ai \u2192 Bots, then add CHATLYTICS_BOT_TOKEN to your .claude/settings.json env block and restart Claude Code.`
+            }
+          ]
+        };
+      }
+      const params = new URLSearchParams();
+      for (const [key, value] of Object.entries({ day, subscription_id, limit, cursor })) {
+        if (value !== void 0) params.set(key, String(value));
+      }
+      const qs = params.toString();
+      try {
+        const result = await callApi("GET", `/api/v1/daily-summary/history${qs ? `?${qs}` : ""}`);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      } catch (e) {
+        const text = e.message.startsWith("HTTP 404:") ? `Daily Summary history is not available: this Chatlytics server does not have it yet (${e.message.slice(0, 200)}).` : e.message;
+        return { isError: true, content: [{ type: "text", text }] };
       }
     }
   );

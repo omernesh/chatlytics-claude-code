@@ -84,7 +84,7 @@ async function callApi(method, path, body) {
 
 // v4.0 MCP-SCOPED-03 (Phase 334) — fetch the bot's filtered tool catalog at
 // startup. Fail-OPEN policy: when bot-token mode is active but the endpoint
-// is unreachable, register ALL 8 tools. P327 checkBotScope at REST dispatch
+// is unreachable, register ALL tools. P327 checkBotScope at REST dispatch
 // (api-v1.ts) remains the security boundary, so a permissive catalog cannot
 // grant a bot extra capabilities. UX trade: operator visibility may temporarily
 // widen during a chatlytics outage. DO NOT switch to fail-CLOSED without
@@ -115,7 +115,7 @@ async function fetchAllowedTools() {
 const allowed = await fetchAllowedTools();
 const allow = (name) => allowed === null || allowed.has(name);
 if (allowed !== null) {
-  console.error(`[chatlytics-mcp] Filtered tool catalog: ${allowed.size}/10 tools allowed (${[...allowed].join(", ")})`);
+  console.error(`[chatlytics-mcp] Filtered tool catalog: ${allowed.size}/11 tools allowed (${[...allowed].join(", ")})`);
 }
 
 // v4.0 CC-V2-01 (Phase 337) — verify bot identity at boot. Bot-token mode
@@ -915,6 +915,58 @@ if (allow("chatlytics_configure")) {
         return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
       } catch (e) {
         return { isError: true, content: [{ type: "text", text: e.message }] };
+      }
+    }
+  );
+}
+
+// 11. Daily Summary history (chatlytics#2046): the last 30 days of this bot's
+// summaries. Read only, bot-token mode only. Only the arguments given are sent;
+// the server validates them.
+if (allow("chatlytics_daily_summary_history")) {
+  server.tool(
+    "chatlytics_daily_summary_history",
+    "Read this bot's Daily Summary history: the summaries generated in the last 30 days for chats on the bot's own connection, newest day first. Page with next_cursor. Read only: sends nothing. Requires CHATLYTICS_BOT_TOKEN (sk_bot_*) and the chatlytics_daily_summary_read permission.",
+    {
+      day: z.string().optional().describe("One day only, YYYY-MM-DD."),
+      subscription_id: z.string().optional().describe("One summary only."),
+      limit: z.number().optional().describe("Page size, 1 to 200 (default 50)."),
+      cursor: z.string().optional().describe("The next_cursor of the previous page, with the same filters."),
+    },
+    async ({ day, subscription_id, limit, cursor }) => {
+      if (AUTH_MODE === "none") {
+        return { isError: true, content: [{ type: "text", text: NO_TOKEN_PROMPT }] };
+      }
+      if (AUTH_MODE !== "bot_token") {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text:
+                `chatlytics_daily_summary_history requires CHATLYTICS_BOT_TOKEN (sk_bot_*) — ` +
+                `summary history is bot-scoped. The legacy CHATLYTICS_API_KEY operator ` +
+                `bearer cannot read it. Provision a bot token at ` +
+                `https://app.chatlytics.ai → Bots, then add CHATLYTICS_BOT_TOKEN to your ` +
+                `.claude/settings.json env block and restart Claude Code.`,
+            },
+          ],
+        };
+      }
+      const params = new URLSearchParams();
+      for (const [key, value] of Object.entries({ day, subscription_id, limit, cursor })) {
+        if (value !== undefined) params.set(key, String(value));
+      }
+      const qs = params.toString();
+      try {
+        const result = await callApi("GET", `/api/v1/daily-summary/history${qs ? `?${qs}` : ""}`);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      } catch (e) {
+        // The route never answers 404 itself, so a 404 is an older server.
+        const text = e.message.startsWith("HTTP 404:")
+          ? `Daily Summary history is not available: this Chatlytics server does not have it yet (${e.message.slice(0, 200)}).`
+          : e.message;
+        return { isError: true, content: [{ type: "text", text }] };
       }
     }
   );

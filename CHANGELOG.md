@@ -8,6 +8,13 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- **`chatlytics_daily_summary_history`** (chatlytics#2046): read the Daily
+  Summaries of the last 30 days, with the optional `day`, `subscription_id`,
+  `limit` and `cursor` filters. Bot token only; reads, sends nothing. It is
+  listed when the server's tool catalog offers it to the bot.
+
 ### Removed
 
 - **Long-poll.** The server retired it, so the plugin no longer calls it.

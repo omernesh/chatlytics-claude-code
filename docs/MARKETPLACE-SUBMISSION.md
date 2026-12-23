@@ -28,16 +28,16 @@ from non-Anthropic authors are auto-closed by the marketplace repo's CI).
 3. **Pitch (copy-paste ready):**
 
    > **Chatlytics** — WhatsApp messaging for Claude Code via the
-   > [Chatlytics](https://chatlytics.ai) gateway. 10 MCP tools
+   > [Chatlytics](https://chatlytics.ai) gateway. 11 MCP tools
    > (`chatlytics_send`, `chatlytics_read`, `chatlytics_search`,
    > `chatlytics_dispatch`, `chatlytics_login`, `chatlytics_actions`,
    > `chatlytics_directory`, `chatlytics_health`, `chatlytics_poll`,
-   > `chatlytics_configure`) plus an auto-triggering skill that fires on
+   > `chatlytics_configure`, `chatlytics_daily_summary_history`) plus an auto-triggering skill that fires on
    > WhatsApp asks. Telegram-style bot-token onboarding (`sk_bot_*`,
    > verified at boot via `GET /api/v1/bot/me`) and inbound over the bot
    > WebSocket stream (no public webhook needed). Bundled single-file MCP server — zero
    > `npm install` after `claude plugin install`. MIT licensed. Smoke test
-   > (`npm test`) runs 14 bundle-behavior assertions plus an optional live
+   > (`npm test`) runs 17 bundle-behavior assertions plus an optional live
    > `GET /health` check asserting `webhook_registered:true`. Live-verified
    > end-to-end (real WhatsApp send from Claude Code).
 
