@@ -109,6 +109,8 @@ function makeMockServer({
   // v5.0/P6 additions
   sendResponse = { ok: true, id: "msg_mock_1" },
   sendStatus = 200,
+  // chatlytics#2021: take the send, then drop the connection; the lookup answers this.
+  dropSendThen = null,
   actionsResponse = null,
   actionsStatus = 200,
   patchBotMeResponse = null,
@@ -141,6 +143,16 @@ function makeMockServer({
           authorization: req.headers["authorization"] || null,
           body: Buffer.concat(chunks).toString("utf8"),
         });
+
+        if (dropSendThen && pathOnly === "/api/v1/send") {
+          req.socket.destroy();
+          return;
+        }
+        if (dropSendThen && pathOnly.startsWith("/api/v1/send/") && req.method === "GET") {
+          response.setHeader("Content-Type", "application/json");
+          response.end(JSON.stringify(dropSendThen));
+          return;
+        }
 
         // /api/v1/bot/me/tools — drives the catalog filter
         if (pathOnly === "/api/v1/bot/me/tools" && req.method === "GET") {
@@ -1097,6 +1109,35 @@ async function assertHistoryErrors() {
   ok("#2046: history errors (older server 404, pass-through, api_key, no credential)");
 }
 
+// --- chatlytics#2021: a send whose answer is lost is looked up by its
+//     request_id, never posted twice and never reported as a failure. ---
+async function assertLostSendAnswerIsLookedUp() {
+  const captureLog = [];
+  const { server, port } = await makeMockServer({
+    captureLog,
+    dropSendThen: { success: true, status: "sent", outcome: { message_id: "msg_kept" } },
+  });
+  try {
+    const result = await driveBundle({
+      env: { CHATLYTICS_API_URL: `http://127.0.0.1:${port}`, CHATLYTICS_BOT_TOKEN: "", CHATLYTICS_API_KEY: "k_2021" },
+      customToolCall: {
+        name: "chatlytics_send",
+        arguments: { to: "15550100123@c.us", text: "once", session: "s", request_id: "keep-1" },
+      },
+      postCallWaitMs: 1200,
+    });
+    const posts = captureLog.filter((r) => r.path === "/api/v1/send");
+    if (posts.length !== 1) fail(`lost-answer: expected one POST /send, got ${posts.length}`);
+    if (JSON.parse(posts[0].body).request_id !== "keep-1") fail(`lost-answer: request_id not sent. body=${posts[0].body}`);
+    if (!captureLog.some((r) => r.path === "/api/v1/send/keep-1" && r.method === "GET")) fail("lost-answer: the send was not looked up");
+    const resp = parseToolCallResponse(result.stdout)?.result;
+    if (!resp || resp.isError || !resp.content[0].text.includes("msg_kept")) fail(`lost-answer: ${JSON.stringify(resp)}`);
+    ok("#2021: a lost send answer is looked up by request_id, posted once");
+  } finally {
+    server.close();
+  }
+}
+
 (async () => {
   await liveModeCheck();
   await assertBundlePortableEsm();
@@ -1116,7 +1157,8 @@ async function assertHistoryErrors() {
   await assertHistoryListedByCatalog();
   await assertHistoryRequest();
   await assertHistoryErrors();
-  console.log("[smoke] PASS — 17 bundle-behavior assertions green");
+  await assertLostSendAnswerIsLookedUp();
+  console.log("[smoke] PASS — 18 bundle-behavior assertions green");
   process.exit(0);
 })().catch((e) => {
   fail(`unhandled error: ${e?.stack || e}`);

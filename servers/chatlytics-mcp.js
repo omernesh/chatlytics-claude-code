@@ -3,6 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { parseTransport } from "./lib/stream.mjs";
 import { StreamInbox, DEFAULT_BUFFER_MAX } from "./lib/inbox.mjs";
+import { keyedSend } from "./lib/keyed-send.mjs";
 
 // v4.0 MCP-SCOPED-01 (Phase 334) — env-var resolution
 // BOT_TOKEN takes precedence; API_KEY is the legacy v3.37 fallback. AUTH_VALUE
@@ -45,14 +46,19 @@ if (AUTH_MODE === "none") {
   console.error(`[chatlytics-mcp] Auth mode: ${AUTH_MODE}`);
 }
 
-async function callApi(method, path, body) {
+// The server answered with an error: keep its status and body for keyedSend().
+function apiError(status, data, message) {
+  return Object.assign(new Error(message), { status, data });
+}
+
+async function callApi(method, path, body, timeoutMs = 30_000) {
   const url = `${API_URL}${path}`;
   const headers = { "Content-Type": "application/json" };
   // v4.0 MCP-SCOPED-02: single Bearer header path; value sourced from BOT_TOKEN
   // (preferred) or API_KEY (legacy fallback). NO new header types.
   if (AUTH_VALUE) headers["Authorization"] = `Bearer ${AUTH_VALUE}`;
 
-  const opts = { method, headers, signal: AbortSignal.timeout(30_000) };
+  const opts = { method, headers, signal: AbortSignal.timeout(timeoutMs) };
   if (body) opts.body = JSON.stringify(body);
 
   const res = await fetch(url, opts);
@@ -69,7 +75,9 @@ async function callApi(method, path, body) {
     // interpolate token values into the message (INV-02).
     if (res.status === 401 || res.status === 403) {
       const rawBody = typeof data === "string" ? data : JSON.stringify(data);
-      throw new Error(
+      throw apiError(
+        res.status,
+        data,
         `Chatlytics API rejected the credential (HTTP ${res.status}). ` +
           `Verify CHATLYTICS_BOT_TOKEN (preferred, v4.0+) or CHATLYTICS_API_KEY ` +
           `(legacy v3.37) in your .claude/settings.json matches the value from ` +
@@ -77,7 +85,7 @@ async function callApi(method, path, body) {
           `Raw response: ${rawBody.slice(0, 300)}`
       );
     }
-    throw new Error(`HTTP ${res.status}: ${typeof data === "string" ? data : JSON.stringify(data)}`);
+    throw apiError(res.status, data, `HTTP ${res.status}: ${typeof data === "string" ? data : JSON.stringify(data)}`);
   }
   return data;
 }
@@ -284,8 +292,9 @@ if (allow("chatlytics_send")) {
       to: z.string().describe("Contact name, phone number, or chat ID"),
       text: z.string().describe("Message text to send"),
       session: z.string().optional().describe("Session ID (uses default if omitted)"),
+      request_id: z.string().max(255).optional().describe("Leave out for a new message: one is made and shown in the result. To retry the SAME message, pass the request_id from that result; it is never sent twice"),
     },
-    async ({ to, text, session }) => {
+    async ({ to, text, session, request_id }) => {
       if (AUTH_MODE === "none") {
         return { isError: true, content: [{ type: "text", text: NO_TOKEN_PROMPT }] };
       }
@@ -342,14 +351,18 @@ if (allow("chatlytics_send")) {
             grantNote = `\n\n⚠️ Could not auto-grant DM access (${e.message}); attempting send anyway.`;
           }
         }
-        const result = await callApi("POST", "/api/v1/send", {
-          chatId,
-          text,
-          // Bot tokens: session is server-pinned — omit. Legacy api_key: caller must
-          // pass `session` per-call (CHATLYTICS_SESSION removed in v2.7.6).
-          session: session || undefined,
+        const result = await keyedSend({
+          call: callApi,
+          requestId: request_id,
+          body: {
+            chatId,
+            text,
+            // Bot tokens: session is server-pinned — omit. Legacy api_key: caller must
+            // pass `session` per-call (CHATLYTICS_SESSION removed in v2.7.6).
+            session: session || undefined,
+          },
         });
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) + grantNote }] };
+        return { isError: result.isError, content: [{ type: "text", text: result.text + grantNote }] };
       } catch (e) {
         return { isError: true, content: [{ type: "text", text: e.message }] };
       }

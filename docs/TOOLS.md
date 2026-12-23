@@ -36,7 +36,7 @@ tool short-circuits with a get-a-token onboarding prompt instead of a raw 401.
 ### chatlytics_send
 
 ```
-chatlytics_send(to, text, session?)
+chatlytics_send(to, text, session?, request_id?)
 ```
 
 - `to` — contact name, phone number, or JID. Non-JID input is resolved through
@@ -47,6 +47,14 @@ chatlytics_send(to, text, session?)
   `session` is optional. Legacy api_key callers **must** provide a session via
   the per-call `session` parameter — `/api/v1/send` requires one and returns an
   actionable 400 if it's missing. (`CHATLYTICS_SESSION` was removed in v2.7.6.)
+- `request_id` — every send carries one, and the server sends each id at most
+  once. Leave it out for a new message; the result shows the id that was made.
+  To retry the **same** message, pass that id again.
+- If the answer is slow or gets lost, the tool asks the server what became of
+  the send and says so: sent, partly sent, still sending, not delivered, or
+  unknown. That takes up to about a minute, so keep your MCP client's tool-call
+  timeout at 90 seconds or more (Claude Code: `MCP_TOOL_TIMEOUT=90000`, only if
+  you lowered it).
 
 ### chatlytics_read
 
