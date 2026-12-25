@@ -773,7 +773,7 @@ async function streamPollOnce({ cursor, timeout_ms }) {
 if (allow("chatlytics_poll")) {
   server.tool(
     "chatlytics_poll",
-    "Receive inbound WhatsApp messages addressed to your bot over the Chatlytics bot stream. Returns immediately with any queued envelopes, or blocks up to timeout_ms for new arrivals. Messages are acknowledged automatically when this tool returns them. Requires CHATLYTICS_BOT_TOKEN (sk_bot_*) — bot-scoped.",
+    "Receive inbound WhatsApp messages addressed to your bot over the Chatlytics bot stream. Returns immediately with any queued envelopes, or blocks up to timeout_ms for new arrivals. Messages are acknowledged automatically when this tool returns them. Group messages that don't call the bot are not returned by themselves: the next message that does call it carries them in group_context, as background only. Requires CHATLYTICS_BOT_TOKEN (sk_bot_*) — bot-scoped.",
     {
       cursor: z.string().optional().describe("Opaque cursor from a previous response. Omit on first call."),
       timeout_ms: z.number().optional().describe(`Max ms to block waiting for new envelopes. Default ${DEFAULT_POLL_TIMEOUT_MS}, clamped [${MIN_POLL_TIMEOUT_MS}, ${MAX_POLL_TIMEOUT_MS}].`),

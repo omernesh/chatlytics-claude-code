@@ -245,6 +245,36 @@ describe("StreamInbox — buffer, dedupe, ack timing", () => {
     }
   });
 
+  test("messages the bot only reads don't end a poll; the next call carries them in group_context (chatlytics#139)", async () => {
+    const fake = await startFakeStreamServer();
+    const inbox = makeInbox(fake);
+    const read = (text) => fake.enqueue({ chat_type: "group", entity_jid: "9@g.us", text, dispatch: { reply_expected: false } });
+    try {
+      inbox.touch();
+      await inbox.whenSettled(2000);
+      read("one");
+      assert.ok(await until(() => fake.state.acks.length === 1), "acked at once");
+      assert.equal(await inbox.waitForEnvelopes(100), false);
+      fake.enqueue({ chat_type: "group", entity_jid: "9@g.us", text: "@bot?" });
+      read("two");
+      await until(() => inbox.buffer.length === 2);
+      const r = inbox.take();
+      assert.deepEqual(r.envelopes.map((e) => e.text), ["@bot?"]);
+      assert.match(r.envelopes[0].group_context, /one$/);
+      assert.equal(seqOf(r.cursor), 3);
+      fake.enqueue({ chat_type: "group", entity_jid: "9@g.us", text: "@bot!" });
+      assert.ok(await inbox.waitForEnvelopes(2000));
+      assert.match(inbox.take().envelopes[0].group_context, /two$/);
+      inbox.ackDelivered();
+      fake.enqueue({ chat_type: "group", entity_jid: "9@g.us", text: "!bot", dispatch: { reply_expected: false } }, "S");
+      fake.enqueue({ chat_type: "group", entity_jid: "9@g.us", text: "!bot" }, "S");
+      assert.ok(await inbox.waitForEnvelopes(2000), "the same message as a call is not a duplicate");
+    } finally {
+      await inbox.stop();
+      await fake.close();
+    }
+  });
+
   test("process dies before the model reads: nothing acked → redelivered to the next consumer", async () => {
     const fake = await startFakeStreamServer();
     const a = makeInbox(fake);
@@ -847,6 +877,46 @@ describe("inbox daemon (wa-poll-once.bundle.mjs) over the stream", { skip: !exis
       const r2 = await runDaemon(fake, home);
       assert.equal(seqOf(fake.state.readies[1].cursor), 2, "ready.cursor = persisted cursor");
       assert.deepEqual(JSON.parse(r2.out).lines, ['whatsapp message from Dana: "third"']);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      await fake.close();
+    }
+  });
+
+  test("group messages that don't call the bot never end the listener; the next call carries them (chatlytics#139)", async () => {
+    const fake = await startFakeStreamServer();
+    const home = mkdtempSync(join(tmpdir(), "cc3-daemon-"));
+    const group = { chat_type: "group", entity_jid: "9@g.us", chat_name: "Team", sender_jid: "2@c.us", sender_name: "Eli" };
+    const read = (text, id) => fake.enqueue({ ...group, text, dispatch: { reason: "group-context", reply_expected: false } }, id);
+    try {
+      read("lunch at 1?", "A");
+      read("fine", "B");
+      const quiet = await runDaemon(fake, home, [], {}, 3000);
+      assert.equal(quiet.out, "", "still listening when it is killed");
+      assert.deepEqual(fake.state.acks, [1, 2], "acked, so they don't fill the stream");
+
+      // The next launch still has them.
+      read("Dana too", "C");
+      fake.enqueue({ ...group, text: "@bot when?", dispatch: { reason: "mention" } }, "D");
+      read("later", "E");
+      const j = JSON.parse((await runDaemon(fake, home)).out);
+      assert.deepEqual(j.lines, ['whatsapp message from Eli in Team: "@bot when?"']);
+      assert.equal(j.count, 1);
+      assert.equal(j.context.length, 1);
+      assert.match(j.context[0], /lunch at 1\?\n.*fine\n.*Dana too$/);
+      assert.equal(fake.state.acks.at(-1), 5);
+
+      fake.enqueue({ ...group, text: "@bot and?", dispatch: { reason: "mention" } }, "F");
+      const k = JSON.parse((await runDaemon(fake, home)).out);
+      assert.match(k.context[0], /later$/);
+      assert.ok(!k.context[0].includes("lunch"), "handed over once");
+
+      // The same message, first to read and then as a call: the call is not a duplicate.
+      read("!bot help", "G");
+      fake.enqueue({ ...group, text: "!bot help", dispatch: { reason: "trigger" } }, "G");
+      const same = JSON.parse((await runDaemon(fake, home)).out);
+      assert.deepEqual(same.lines, ['whatsapp message from Eli in Team: "!bot help"']);
+      assert.equal(same.context, undefined);
     } finally {
       rmSync(home, { recursive: true, force: true });
       await fake.close();

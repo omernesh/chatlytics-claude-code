@@ -47,6 +47,7 @@ import {
   reconnectDelay,
   runStreamOnce,
 } from "./stream.mjs";
+import { GroupContext, isContext } from "./group-context.mjs";
 
 export const DEFAULT_BUFFER_MAX = MAX_INFLIGHT_CEIL; // 256
 export const DEFAULT_IDLE_MS = 10 * 60 * 1000;
@@ -87,6 +88,8 @@ export class StreamInbox {
     this._rand = rand;
 
     this.dedupe = new DedupeCache();
+    /** Messages the bot only reads: they never end a waiting poll (see group-context.mjs). */
+    this.context = new GroupContext();
     /** Unreturned envelopes on the CURRENT socket, seq order. */
     this.buffer = [];
     /** Highest cursor handed to the model: {cursor, seq}. */
@@ -261,6 +264,16 @@ export class StreamInbox {
       return;
     }
     if (!frame.envelope || typeof frame.envelope !== "object") return;
+    if (isContext(frame.envelope)) {
+      if (this.buffer.length === 0) {
+        this.context.add(frame.envelope, id);
+        this._advance(cursor, seq);
+        this._sendAck(conn);
+      } else {
+        this.buffer.push({ seq, cursor, id, envelope: frame.envelope, dup: true, contextOnly: true });
+      }
+      return;
+    }
     this.buffer.push({ seq, cursor, id, envelope: frame.envelope, dup: false });
     if (this.buffer.length > this.bufferMax) {
       // Cannot happen while the server honours max_inflight (nothing here is
@@ -321,9 +334,13 @@ export class StreamInbox {
     const entries = this.buffer.splice(0);
     const envelopes = [];
     for (const e of entries) {
-      if (e.dup) continue;
-      envelopes.push(e.envelope);
-      if (e.id) this.dedupe.add(e.id);
+      if (e.contextOnly) this.context.add(e.envelope, e.id);
+      else if (e.dup) continue;
+      else {
+        const earlier = this.context.take(e.envelope, e.id);
+        envelopes.push(earlier ? { ...e.envelope, group_context: earlier } : e.envelope);
+        if (e.id) this.dedupe.add(e.id);
+      }
     }
     if (entries.length > 0) {
       const last = entries[entries.length - 1];
