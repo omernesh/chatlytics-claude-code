@@ -23,6 +23,10 @@ visual border) as soon as they arrive, via the background listener the session d
 ────────────────────────────────────────
 ```
 
+Group messages that don't call the bot don't appear here. They wait in
+`~/.claude/whatsapp-cc/group-context.json` and reach you as background with the next message that
+does call it.
+
 Edits arrive with an `(edited)` tag. Only one Claude Code session listens at a time
 (heartbeat lock in `~/.claude/whatsapp-cc/`); a second session stands down automatically.
 
