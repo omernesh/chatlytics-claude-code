@@ -4214,7 +4214,7 @@ var hadLock = false;
 var lostLock = false;
 function heartbeat() {
   const lock = readLock();
-  if (owner && (!lock && hadLock || lock && lock.owner !== owner && isFresh(lock))) {
+  if (owner && (!lock && hadLock || lock && lock.owner !== owner && isFresh(lock) || hadLock && lock.owner === owner && lock.pid !== process.pid)) {
     lostLock = true;
     return;
   }
@@ -4342,6 +4342,11 @@ async function streamSession(deadline, dedupe, context, onConnected) {
       const batch = pending.splice(0);
       const fresh = batch.filter((f) => !f.dup && !f.contextOnly);
       if (fresh.length === 0) return;
+      heartbeat();
+      if (lostLock) {
+        conn.close(1e3, "stopped");
+        return;
+      }
       const last = batch[batch.length - 1];
       flushing = (async () => {
         const lines = [];

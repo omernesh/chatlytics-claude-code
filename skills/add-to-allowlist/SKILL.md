@@ -23,7 +23,7 @@ directly to the bot-self REST API (`/api/v1/bot/me`) with the bot bearer: no adm
 
 ## Resolve the target to a JID
 
-- A raw JID → use it as it is. A phone number with its country code → digits only, plus `@c.us`.
+- A raw JID → use it as it is. A phone number with `+` and its country code → digits only, plus `@c.us`.
 - Otherwise look the name up with `chatlytics_directory({ search: "<name>", type: "contact" })` or `type: "group"`.
 - No match or more than one → **ask the user**. The allow-list decides who reaches the bot, so never guess.
 

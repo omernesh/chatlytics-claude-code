@@ -94,7 +94,7 @@ Ask Claude:
 
 > send "hello from claude code" to Omer on WhatsApp
 
-A phone number works too, with its country code: `+15550100123`. Claude resolves the name, sends the message, and confirms.
+A phone number works too. For somebody new, write it with `+` and the country code: `+15550100123`. Claude resolves the name, sends the message, and confirms.
 Check your phone — the message should be there.
 
 ---

@@ -25633,13 +25633,9 @@ function looksLikeJid(s) {
 }
 async function resolveChatId(input) {
   if (looksLikeJid(input)) return input;
-  const digits = /^\s*\+?[\d\s().-]+$/.test(input) ? input.replace(/\D/g, "") : "";
-  if (digits.length >= 7 && digits.length <= 15) {
-    if (digits.startsWith("0")) {
-      throw new Error(`"${input}" has no country code. Pass the whole international number, for example +15550100123.`);
-    }
-    return `${digits}@c.us`;
-  }
+  const isNumber = /^\s*\+?[\d\s().-]+$/.test(input);
+  const digits = isNumber ? input.replace(/\(0\)/, "").replace(/\D/g, "") : "";
+  if (input.trim().startsWith("+") && /^[1-9]\d{6,14}$/.test(digits)) return `${digits}@c.us`;
   const qs = new URLSearchParams({ search: input, limit: "10" });
   const result = await callApi("GET", `/api/v1/directory?${qs.toString()}`);
   const rows = Array.isArray(result?.contacts) ? result.contacts : [];
@@ -25655,6 +25651,11 @@ async function resolveChatId(input) {
     }
   }
   if (candidates.length === 0) {
+    if (digits.length >= 7) {
+      throw new Error(
+        `No WhatsApp contact found for "${input}". To write to a new number, pass it with + and its country code, for example +15550100123.`
+      );
+    }
     throw new Error(
       `No WhatsApp contact, group, or channel found matching "${input}". Use chatlytics_directory to browse available chats.`
     );
@@ -25677,7 +25678,7 @@ if (allow("chatlytics_send")) {
     "chatlytics_send",
     "Send a WhatsApp message to a contact, group, or phone number",
     {
-      to: external_exports.string().describe("Contact name, phone number, or chat ID"),
+      to: external_exports.string().describe("Contact name, chat ID, or phone number (with + and country code for somebody new; don't guess the country code, ask)"),
       text: external_exports.string().describe("Message text to send"),
       session: external_exports.string().optional().describe("Session ID (uses default if omitted)"),
       request_id: external_exports.string().max(255).optional().describe("Leave out for a new message: one is made and shown in the result. To retry the SAME message, pass the request_id from that result; it is never sent twice")
@@ -25887,9 +25888,10 @@ Bot: ${displayName} (fp=${fp})`;
 Session: ${sessionId}`;
             identityLines += `
 Default bot: ${isDefault}`;
-            if (me.session_status?.connected === false) {
+            const wa = me.session_status;
+            if (wa?.stale === false && ["STOPPED", "FAILED", "PAIRING"].includes(wa.status)) {
               identityLines += `
-\u26A0\uFE0F WhatsApp is not connected (${me.session_status.status || "unknown"}). Open https://app.chatlytics.ai \u2192 Sessions and link the phone again if it says so.`;
+\u26A0\uFE0F WhatsApp is not connected (${wa.status}). Open https://app.chatlytics.ai \u2192 Sessions and link the phone again if it says so.`;
             }
           }
           if (pairingsData) {

@@ -59,6 +59,7 @@ const picture = message({
   text: `[SECURITY: untrusted]\nlook\n[image] mime=image/png url=http://h/api/v1/bot/media/${encodeURIComponent(`false_${JID}_A1`)}`,
 });
 
+let status = { status: "STOPPED", connected: false, stale: false };
 function rest(req, res) {
   let body = "";
   req.on("data", (d) => (body += d));
@@ -70,7 +71,8 @@ function rest(req, res) {
     const path = req.url.split("?")[0];
     if (path === "/health") return send(200, { webhook_registered: true }); // asks for no token, like the real one
     if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { error: "unauthorized" });
-    if (path === "/api/v1/bot/me") return send(200, { display_name: "my-bot", bot_token_fp: "a1b2c3d4", session_id: "s1", session_status: { status: "STOPPED", connected: false } });
+    if (path === "/api/v1/bot/me") return send(200, { display_name: "my-bot", bot_token_fp: "a1b2c3d4", session_id: "s1", session_status: status });
+    if (path === "/api/v1/directory") return send(200, { contacts: req.url.includes("050-123-4567") ? [{ jid: JID, displayName: "Jane Doe" }] : [] });
     if (path === "/api/v1/bot/me/access-grants") return send(200, { ok: true });
     if (path === "/api/v1/send") return send(200, { ok: true, message_id: "m1", chatId: JSON.parse(body).chatId });
     if (path.startsWith("/api/v1/bot/media/")) {
@@ -133,6 +135,12 @@ describe("tools (built MCP server)", () => {
     const r = await call({}, "chatlytics_login");
     assert.ok(!r.failed);
     assert.match(r.text, /Bot: my-bot[^]*WhatsApp is not connected \(STOPPED\)/);
+    const before = status;
+    try {
+      for (status of [{ ...before, stale: true }, { status: "MUTED", connected: false, stale: false }]) {
+        assert.doesNotMatch((await call({}, "chatlytics_login")).text, /not connected/);
+      }
+    } finally { status = before; }
   });
   it("login names the address that can't be reached", async () => {
     const r = await call({ CHATLYTICS_API_URL: "http://127.0.0.1:1" }, "chatlytics_login");
@@ -145,10 +153,16 @@ describe("tools (built MCP server)", () => {
     assert.match(r.text, /15550100999@c\.us/);
     assert.ok(!r.requests.some((q) => q.url.startsWith("/api/v1/directory")));
   });
-  it("a number without its country code isn't guessed", async () => {
-    const r = await call({}, "chatlytics_send", { to: "050-123-4567", text: "hi" });
-    assert.ok(r.failed);
-    assert.match(r.text, /no country code/);
+  it("a number without + is looked up, never guessed", async () => {
+    const known = await call({}, "chatlytics_send", { to: "050-123-4567", text: "hi" });
+    assert.ok(!known.failed, known.text);
+    assert.ok(known.text.includes(JID));
+    for (const to of ["50-123-4568", "050-123-4568", "15550100999", "+050-123-4568"]) {
+      const r = await call({}, "chatlytics_send", { to, text: "hi" });
+      assert.ok(r.failed, to);
+      assert.match(r.text, /with \+ and its country code/);
+      assert.ok(!r.requests.some((q) => q.url === "/api/v1/send"));
+    }
   });
 });
 
@@ -200,6 +214,20 @@ describe("the listener", () => {
     assert.ok((await old.done).stopped);
     await fake.close();
     assert.equal(readLock(home).owner, "B");
+  });
+  it("after a crash the same session's old listener makes room, and loses no message", async () => {
+    const fake = await startFakeStreamServer({ http: rest });
+    const home = newHome();
+    const env = envFor(home, { CHATLYTICS_API_URL: fake.url });
+    const old = run("wa-poll-once.bundle.mjs", ["", "A"], env);
+    await until(() => fake.live().length === 1);
+    const said = await hook(home, { hook_event_name: "SessionStart", session_id: "A", source: "resume" });
+    assert.match(said, /Start the real-time inbox NOW/);
+    fake.enqueue(picture, "e1");                    // it still reaches the old one
+    assert.ok((await old.done).stopped);
+    const next = await run("wa-poll-once.bundle.mjs", ["", "A"], env).done;
+    await fake.close();
+    assert.equal(next.count, 1);
   });
   it("stops when its session has ended", async () => {
     const fake = await startFakeStreamServer({ http: rest });

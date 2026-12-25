@@ -243,14 +243,11 @@ function looksLikeJid(s) {
 async function resolveChatId(input) {
   if (looksLikeJid(input)) return input;
 
-  // A phone number needs no lookup, and somebody new isn't in the directory.
-  const digits = /^\s*\+?[\d\s().-]+$/.test(input) ? input.replace(/\D/g, "") : "";
-  if (digits.length >= 7 && digits.length <= 15) {
-    if (digits.startsWith("0")) {
-      throw new Error(`"${input}" has no country code. Pass the whole international number, for example +15550100123.`);
-    }
-    return `${digits}@c.us`;
-  }
+  // Only "+" says that the country code is there. DO NOT guess it for any other number:
+  // a local one without its 0 is somebody else's international one. Those are looked up.
+  const isNumber = /^\s*\+?[\d\s().-]+$/.test(input);
+  const digits = isNumber ? input.replace(/\(0\)/, "").replace(/\D/g, "") : "";
+  if (input.trim().startsWith("+") && /^[1-9]\d{6,14}$/.test(digits)) return `${digits}@c.us`;
 
   const qs = new URLSearchParams({ search: input, limit: "10" });
   const result = await callApi("GET", `/api/v1/directory?${qs.toString()}`);
@@ -269,6 +266,11 @@ async function resolveChatId(input) {
   }
 
   if (candidates.length === 0) {
+    if (digits.length >= 7) {
+      throw new Error(
+        `No WhatsApp contact found for "${input}". To write to a new number, pass it with + and its country code, for example +15550100123.`
+      );
+    }
     throw new Error(
       `No WhatsApp contact, group, or channel found matching "${input}". ` +
       `Use chatlytics_directory to browse available chats.`
@@ -299,7 +301,7 @@ if (allow("chatlytics_send")) {
     "chatlytics_send",
     "Send a WhatsApp message to a contact, group, or phone number",
     {
-      to: z.string().describe("Contact name, phone number, or chat ID"),
+      to: z.string().describe("Contact name, chat ID, or phone number (with + and country code for somebody new; don't guess the country code, ask)"),
       text: z.string().describe("Message text to send"),
       session: z.string().optional().describe("Session ID (uses default if omitted)"),
       request_id: z.string().max(255).optional().describe("Leave out for a new message: one is made and shown in the result. To retry the SAME message, pass the request_id from that result; it is never sent twice"),
@@ -593,9 +595,11 @@ if (allow("chatlytics_login")) {
             identityLines += `\nBot: ${displayName} (fp=${fp})`;
             identityLines += `\nSession: ${sessionId}`;
             identityLines += `\nDefault bot: ${isDefault}`;
-            if (me.session_status?.connected === false) {
+            // An old check, or a muted connection, doesn't say that the phone is off.
+            const wa = me.session_status;
+            if (wa?.stale === false && ["STOPPED", "FAILED", "PAIRING"].includes(wa.status)) {
               identityLines +=
-                `\n⚠️ WhatsApp is not connected (${me.session_status.status || "unknown"}). ` +
+                `\n⚠️ WhatsApp is not connected (${wa.status}). ` +
                 `Open https://app.chatlytics.ai → Sessions and link the phone again if it says so.`;
             }
           }

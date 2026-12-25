@@ -217,8 +217,8 @@ To receive messages from a contact or group, add them to the allow-list:
 > uses it. In a group: when the group is on the list and somebody mentions the bot or uses its trigger word.
 
 **Pictures, voice notes and files** show as `[picture]`, `[voice note or audio]`, `[video]`, `[file]` or `[sticker]`. Ask
-Claude to look at one: it saves the file (kept for a day) and can read pictures, PDFs and text. It can't listen to a voice
-note.
+Claude to look at one: it saves the file and can read pictures, PDFs and text. It can't listen to a voice note. A saved
+file that is older than a day is deleted when the next one is saved.
 
 **Does Claude ask for permission after every message?** The listener runs as a background command and is started again after
 each delivery. In auto mode nothing is asked. In manual mode, allow these two commands in `~/.claude/settings.json`:
@@ -230,6 +230,9 @@ each delivery. In auto mode nothing is asked. In manual mode, allow these two co
   }
 }
 ```
+
+On Windows the listener runs in PowerShell, so use `"PowerShell(node *wa-poll-once.bundle.mjs*)"` and
+`"PowerShell(node *wa-media.mjs*)"`.
 
 ### Companion skills
 

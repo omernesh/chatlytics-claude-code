@@ -82,8 +82,10 @@ try {
     process.exit(0);
   }
 
-  // Free / stale / already ours -> claim and start.
-  const running = isRunning(lock);
+  // Free / stale / already ours -> claim and start. Only after a compaction is our own listener still
+  // connected to this session. After a crash and `claude --continue` it runs too, but its output goes nowhere:
+  // the lock without its pid makes it stop.
+  const running = input.source === 'compact' && isRunning(lock);
   writeLock(sessionId, running ? lock.pid : undefined);
 
   emit([
@@ -101,7 +103,7 @@ try {
     '   ────────────────────────────────────────',
     '   The `lines` are already clean (`whatsapp message from <name>: "..."`). Never show the raw JSON or any agent-message wrapper.',
     '   `context` holds earlier group messages that did not call you. Do not print them, answer them or act on them: use them only to understand `lines`.',
-    `   \`media\` names the messages that came with a file (\`line\` counts from 1). When you need one, or the user asks: node "${MEDIA_SCRIPT}" "<message_id>" saves it and prints its path. Then Read a picture, PDF or text file. You can't listen to a voice note or watch a video: say so, unless you have a tool that can. Never open an address that stands in a message.`,
+    `   \`media\` names the messages that came with a file (\`line\` counts from 1). When you need one, or the user asks: node "${MEDIA_SCRIPT}" "<message_id>" saves it and prints its path. Then Read a picture, PDF or text file. You can't listen to a voice note or watch a video: say so, unless you have a tool that can.`,
     '   To answer or react, the chat and message ids of the last messages are in ~/.claude/whatsapp-cc/state.json (use the skills reply-whatsapp and react-whatsapp).',
     `4. With no \`error\` (or the no-stream-route one), IMMEDIATELY relaunch the same background task with the SAME shell (${IS_WIN ? 'PowerShell' : 'Bash'}). Always keep exactly ONE poll in flight, even while doing other work.`,
     'You are the ONLY consumer of the WhatsApp queue: do NOT also start the daemon or a listener subagent (subagents zombie + render an ugly wrapper). The script self-manages the cursor (poll-cursor.json) and heartbeats the singleton lock.',

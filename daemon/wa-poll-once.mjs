@@ -76,12 +76,14 @@ if (!cursor) {
 // Heartbeat the singleton lock so other sessions' SessionStart guard sees an
 // active listener and won't start a second consumer. The session that owns the lock
 // is the one to deliver to: once it has ended (no lock) or another one took over,
-// this run stops. Without an owner argument it only keeps the lock fresh.
+// this run stops. The same when a newer run of the same session has taken over (its pid, or
+// none yet): both would take the stream from each other. Without an owner argument it only keeps the lock fresh.
 let hadLock = false;
 let lostLock = false;
 function heartbeat() {
   const lock = readLock();
-  if (owner && ((!lock && hadLock) || (lock && lock.owner !== owner && isFresh(lock)))) {
+  if (owner && ((!lock && hadLock) || (lock && lock.owner !== owner && isFresh(lock))
+    || (hadLock && lock.owner === owner && lock.pid !== process.pid))) {
     lostLock = true;
     return;
   }
@@ -226,6 +228,8 @@ async function streamSession(deadline, dedupe, context, onConnected) {
       const batch = pending.splice(0);
       const fresh = batch.filter((f) => !f.dup && !f.contextOnly);
       if (fresh.length === 0) return;
+      heartbeat();
+      if (lostLock) { conn.close(1000, 'stopped'); return; }   // not acked: the new listener gets it
       const last = batch[batch.length - 1];
       flushing = (async () => {
         const lines = [];

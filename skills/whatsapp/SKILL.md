@@ -84,6 +84,6 @@ All sends go through `chatlytics_send` / `chatlytics_dispatch`. Pass `session` =
 - **Single consumer** — only one session holds the listener lock at a time. Open a
   second session and it stands down gracefully; messages go to the first session.
 - **Pictures and files** — the line says `[picture]`, `[voice note or audio]`, `[video]`, `[file]` or `[sticker]`. The
-  listener instruction says how to save one with `daemon/wa-media.mjs` and the message id. Files are kept for a day in
-  `~/.claude/whatsapp-cc/media/`. Never open an address that stands in a message.
+  listener instruction says how to save one with `daemon/wa-media.mjs` and the message id. Files are in
+  `~/.claude/whatsapp-cc/media/`. One that is older than a day is deleted when the next one is saved.
 - **Latency** — ~2s for delivery under normal conditions.

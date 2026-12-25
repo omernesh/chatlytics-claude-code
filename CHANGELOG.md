@@ -12,7 +12,7 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
 
 - Restart Claude Code. A session that is still running keeps the old listener.
 - The last 20 messages are now kept in `~/.claude/whatsapp-cc/state.json` on this computer, and files that you had opened
-  for a day in `media/` next to it. See "Remove" in the README.
+  in `media/` next to it. A file older than a day is deleted when the next one is saved. See "Remove" in the README.
 
 ### Added
 
@@ -40,10 +40,12 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
   still listening. The session now gives the inbox back when it ends.
 - **`/whatsapp`, `/reply-whatsapp` and `/react-whatsapp` found no messages.** They read a file that nothing has written
   since 2.7.0.
-- **A new phone number couldn't be written to**, only contacts that were already known.
+- **A new phone number couldn't be written to**, only contacts that were already known. Pass it with + and its country code. A number
+  without + is looked up in the directory, as before.
 - `/list-allowlist` and `/remove-from-allowlist` stopped when `CHATLYTICS_API_URL` wasn't set, and took "everyone" for an
   empty list.
 - After a compaction Claude could forget to start the listener again.
+- After a crash, `claude --continue` listens again at once. The old listener stops and leaves new messages to it.
 - **A retry no longer sends the same message twice** (chatlytics#2021). Every
   `chatlytics_send` now carries a `request_id`, shown in the result; pass it
   again to retry the same message. When the answer is slow or gets lost, the
