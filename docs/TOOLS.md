@@ -15,7 +15,7 @@ dispatch time remains the security boundary).
 
 | Tool | What it does | Endpoint(s) | Auth required |
 |------|--------------|-------------|---------------|
-| `chatlytics_send` | Send a text message to a contact/group | `POST /api/v1/send` (name→JID resolution via `POST /api/v1/actions` `search`) | bot token or api_key |
+| `chatlytics_send` | Send a text message to a contact/group | `POST /api/v1/send` (name→JID resolution via `GET /api/v1/directory`) | bot token or api_key |
 | `chatlytics_read` | Read recent messages from a chat | `POST /api/v1/actions` (`readMessages`) | bot token or api_key |
 | `chatlytics_search` | Find contacts/groups/channels by name | `POST /api/v1/actions` (`search`) | bot token or api_key |
 | `chatlytics_directory` | Browse contacts, groups, newsletters | `GET /api/v1/directory` | bot token or api_key |
@@ -39,8 +39,8 @@ tool short-circuits with a get-a-token onboarding prompt instead of a raw 401.
 chatlytics_send(to, text, session?, request_id?)
 ```
 
-- `to` — contact name, phone number, or JID. Non-JID input is resolved through
-  the `search` action; zero matches and ambiguous matches return actionable
+- `to` — contact name, phone number, or JID. A number that starts with `+` and its country code is
+  used as it is, so it can be somebody new. Any other number, and every name, is looked up in the directory; zero matches and ambiguous matches return actionable
   errors (the ambiguous case lists up to 10 candidates with their JIDs).
 - All auth modes send through the gated `POST /api/v1/send` route (unified in
   v2.1.1/P6). For bot tokens the server pins the session to the bot's own, so

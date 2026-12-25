@@ -15,9 +15,8 @@ certain about.
 
 ## Preconditions
 
-- `CHATLYTICS_BOT_TOKEN` (a `sk_bot_*` value) and `CHATLYTICS_API_URL` must be set in the
-  environment (same vars the `whatsapp` inbox skill uses). If either is missing, tell the
-  user to configure the chatlytics MCP / bot token and stop.
+- `CHATLYTICS_BOT_TOKEN` (a `sk_bot_*` value) must be set in the environment. If it is missing,
+  tell the user to configure the bot token and stop. `CHATLYTICS_API_URL` is optional.
 
 ## Parse the arguments
 
@@ -53,9 +52,11 @@ The PATCH **replaces** a bucket's `entries`, so you must send the FULL reduced l
 read the current one:
 
 ```bash
-curl -s "$CHATLYTICS_API_URL/api/v1/bot/me" \
+curl -s "${CHATLYTICS_API_URL:-https://node.chatlytics.ai}/api/v1/bot/me" \
   -H "Authorization: Bearer $CHATLYTICS_BOT_TOKEN"
 ```
+
+If `.access_policy.<scope>.type` is `allow_all`, everybody is let in and there is nobody to remove: say so and stop.
 
 From the JSON, take `.access_policy.<scope>.entries` (may be absent → treat as `[]`).
 
@@ -72,7 +73,7 @@ PATCH the reduced full list for the chosen bucket only (the other bucket is pres
 server-side):
 
 ```bash
-curl -s -X PATCH "$CHATLYTICS_API_URL/api/v1/bot/me" \
+curl -s -X PATCH "${CHATLYTICS_API_URL:-https://node.chatlytics.ai}/api/v1/bot/me" \
   -H "Authorization: Bearer $CHATLYTICS_BOT_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"modules":{"access-policy":{"config":{"<scope>":{"type":"allow_list","entries":[<reduced JIDs>]}}}}}'

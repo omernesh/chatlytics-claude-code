@@ -30,7 +30,9 @@
  *
  * Run as a BACKGROUND task: when it exits with lines, the CC session is
  * re-invoked, prints `lines` verbatim (already clean — no raw envelope, no
- * wrapper), and relaunches. The singleton lock is heartbeated while running.
+ * wrapper), and relaunches. The singleton lock is heartbeated while running; when
+ * it goes away or to another session, this run is over ({stopped}) and must not be
+ * relaunched. What was delivered is also kept in state.json (see lib/recent.mjs).
  *
  * Shipped as daemon/wa-poll-once.bundle.mjs (esbuild, `ws` inlined) so it runs
  * with no node_modules next to it. Build: `npm --prefix servers run build`.
@@ -40,7 +42,6 @@
 
 import fs from 'fs';
 import path from 'path';
-import os from 'os';
 import {
   CLOSE_SUPERSEDED,
   DedupeCache,
@@ -50,15 +51,16 @@ import {
   reconnectDelay,
   runStreamOnce,
 } from '../servers/lib/stream.mjs';
-import { formatEnvelope as formatEnvelopeLine, localPart } from '../servers/lib/format-envelope.mjs';
+import { formatEnvelope as formatEnvelopeLine, localPart, mediaLabel } from '../servers/lib/format-envelope.mjs';
+import { apiUrl, envValue } from '../servers/lib/env.mjs';
+import { STATE_DIR as DIR, isFresh, readLock, writeLock } from '../servers/lib/listener-lock.mjs';
+import { noteRecent } from '../servers/lib/recent.mjs';
 import { GroupContext, isContext } from '../servers/lib/group-context.mjs';
 
-const TOKEN = (process.env.CHATLYTICS_BOT_TOKEN && process.env.CHATLYTICS_BOT_TOKEN.trim()) || '';
-const API = ((process.env.CHATLYTICS_API_URL && process.env.CHATLYTICS_API_URL.trim()) || 'https://node.chatlytics.ai')
-  .replace(/\/+$/, '');
-const DIR = path.join(os.homedir(), '.claude', 'whatsapp-cc');
+const TOKEN = envValue('CHATLYTICS_BOT_TOKEN');
+const API = apiUrl();
 const CURSOR_FILE = path.join(DIR, 'poll-cursor.json');
-const LOCK_FILE = path.join(DIR, 'listener.lock');
+const RECENT_FILE = path.join(DIR, 'state.json');
 const CONTEXT_FILE = path.join(DIR, 'group-context.json');
 // Present while the server has no stream route (see main()).
 const NO_ROUTE_FILE = path.join(DIR, 'no-stream-route.json');
@@ -72,14 +74,21 @@ if (!cursor) {
 }
 
 // Heartbeat the singleton lock so other sessions' SessionStart guard sees an
-// active listener and won't start a second consumer. Preserve the owner the
-// autostart hook claimed; only refresh ts. Fail-open. Called each poll cycle.
+// active listener and won't start a second consumer. The session that owns the lock
+// is the one to deliver to: once it has ended (no lock) or another one took over,
+// this run stops. The same when a newer run of the same session has taken over (its pid, or
+// none yet): both would take the stream from each other. Without an owner argument it only keeps the lock fresh.
+let hadLock = false;
+let lostLock = false;
 function heartbeat() {
-  try {
-    let prevOwner = owner || 'unknown';
-    try { prevOwner = JSON.parse(fs.readFileSync(LOCK_FILE, 'utf8')).owner || prevOwner; } catch {}
-    fs.writeFileSync(LOCK_FILE, JSON.stringify({ owner: prevOwner, ts: Date.now() }));
-  } catch { /* fail-open */ }
+  const lock = readLock();
+  if (owner && ((!lock && hadLock) || (lock && lock.owner !== owner && isFresh(lock))
+    || (hadLock && lock.owner === owner && lock.pid !== process.pid))) {
+    lostLock = true;
+    return;
+  }
+  hadLock = true;
+  writeLock(owner || lock?.owner || 'unknown', process.pid);
 }
 
 const H = { Authorization: `Bearer ${TOKEN}`, Connection: 'close' };
@@ -196,16 +205,17 @@ function writeStdout(line) {
 /**
  * Serve the stream until something is delivered (printed), a terminal answer
  * arrives, or `deadline`. Reconnects per the §3.6 contract in between.
- * Returns {kind: 'delivered'|'deadline'|'unavailable'|'auth', ...}.
+ * Returns {kind: 'delivered'|'stopped'|'deadline'|'unavailable'|'auth', ...}.
  */
 async function streamSession(deadline, dedupe, context, onConnected) {
   let attempt = 0;
   let supersededStreak = 0;
   while (Date.now() < deadline) {
     heartbeat();
+    if (lostLock) return { kind: 'stopped' };
     const ac = new AbortController();
     const untilDeadline = setTimeout(() => ac.abort(), Math.max(0, deadline - Date.now()));
-    const beat = setInterval(heartbeat, 60_000);
+    const beat = setInterval(() => { heartbeat(); if (lostLock && !flushing) ac.abort(); }, 60_000);
     let pending = [];          // frames received, not yet handed off (seq order)
     let flushTimer = null;
     let firstAt = 0;
@@ -218,15 +228,22 @@ async function streamSession(deadline, dedupe, context, onConnected) {
       const batch = pending.splice(0);
       const fresh = batch.filter((f) => !f.dup && !f.contextOnly);
       if (fresh.length === 0) return;
+      heartbeat();
+      if (lostLock) { conn.close(1000, 'stopped'); return; }   // not acked: the new listener gets it
       const last = batch[batch.length - 1];
       flushing = (async () => {
         const lines = [];
         const earlier = [];
+        const media = [];
+        const called = [];
         for (const f of batch) {                       // in order: a call gets only what came before it
           if (f.dup) continue;
           if (f.contextOnly) context.add(f.envelope, f.id);
           else {
             try { lines.push(await formatEnvelope(f.envelope)); } catch { /* skip one bad envelope */ }
+            called.push(f.envelope);
+            const label = mediaLabel(f.envelope);
+            if (label && f.envelope.message_id) media.push({ line: lines.length, what: label, message_id: f.envelope.message_id });
             const kept = context.take(f.envelope, f.id);
             if (kept) earlier.push(kept);
             if (f.id) dedupe.add(f.id);
@@ -234,7 +251,8 @@ async function streamSession(deadline, dedupe, context, onConnected) {
         }
         cursor = last.cursor;
         saveState(cursor, dedupe);                     // resume point survives a crash
-        await writeStdout(JSON.stringify({ lines, ...(earlier.length ? { context: earlier } : {}), cursor, count: lines.length }));
+        await noteRecent(RECENT_FILE, called, resolveName);
+        await writeStdout(JSON.stringify({ lines, ...(media.length ? { media } : {}), ...(earlier.length ? { context: earlier } : {}), cursor, count: lines.length }));
         delivered = true;
         context.save();
         // ACK only after the hand-off line is written.
@@ -286,6 +304,8 @@ async function streamSession(deadline, dedupe, context, onConnected) {
     clearTimeout(flushTimer);
     if (flushing) await flushing;
     if (delivered) return { kind: 'delivered' };
+    heartbeat();                                // superseded by the session that took the lock: don't wait to take it back
+    if (lostLock) return { kind: 'stopped' };
     if (Date.now() >= deadline || outcome.error === 'stopped') return { kind: 'deadline' };
     if (outcome.unavailable) return { kind: 'unavailable', status: outcome.httpStatus };
     if (outcome.authRejected) return { kind: 'auth', detail: outcome.describe() };
@@ -319,6 +339,7 @@ async function main() {
   while (Date.now() < deadline) {
     const r = await streamSession(deadline, dedupe, context, onConnected);
     if (r.kind === 'delivered') return null; // already printed
+    if (r.kind === 'stopped') return { lines: [], cursor, count: 0, stopped: 'another session listens now, or this one has ended' };
     if (r.kind === 'deadline') break;
     if (r.kind === 'auth') {
       return { lines: [], cursor, count: 0, error: `stream rejected the bot token (${r.detail}) — verify CHATLYTICS_BOT_TOKEN, or resume the bot at https://app.chatlytics.ai. The inbox listener has stopped and does not start again by itself: once that is fixed, restart the session or ask Claude to start the WhatsApp inbox again` };

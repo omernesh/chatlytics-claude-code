@@ -11,16 +11,15 @@ the bot bearer — no admin session, no web UI. **Read-only**: this never modifi
 
 ## Preconditions
 
-- `CHATLYTICS_BOT_TOKEN` (a `sk_bot_*` value) and `CHATLYTICS_API_URL` must be set in the
-  environment (same vars the `whatsapp` inbox skill uses). If either is missing, tell the
-  user to configure the chatlytics MCP / bot token and stop.
+- `CHATLYTICS_BOT_TOKEN` (a `sk_bot_*` value) must be set in the environment. If it is missing,
+  tell the user to configure the bot token and stop. `CHATLYTICS_API_URL` is optional.
 
 ## Read the allow-list
 
 GET the bot's own record:
 
 ```bash
-curl -s "$CHATLYTICS_API_URL/api/v1/bot/me" \
+curl -s "${CHATLYTICS_API_URL:-https://node.chatlytics.ai}/api/v1/bot/me" \
   -H "Authorization: Bearer $CHATLYTICS_BOT_TOKEN"
 ```
 
@@ -28,6 +27,8 @@ From the JSON, take:
 
 - `.access_policy.dm.entries` — the DM (contact) allow-list (may be absent → treat as `[]`).
 - `.access_policy.group.entries` — the group allow-list (may be absent → treat as `[]`).
+
+If a bucket's `type` is `allow_all`, show `everyone` for it: its `entries` are empty then.
 
 Each entry is a JID (`…@c.us` / `…@lid` for contacts, `…@g.us` for groups).
 
@@ -66,7 +67,7 @@ Groups (1):
 ```
 
 If a bucket is empty, show `DM (0): (none)` / `Groups (0): (none)`. If BOTH buckets are
-empty, say the allow-list is empty and remind the user they can add entries with
+empty and neither is `allow_all`, say the allow-list is empty and remind the user they can add entries with
 `/add-to-allowlist`.
 
 ## Notes
