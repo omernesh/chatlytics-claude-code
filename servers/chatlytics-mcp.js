@@ -4,15 +4,16 @@ import { z } from "zod";
 import { parseTransport } from "./lib/stream.mjs";
 import { StreamInbox, DEFAULT_BUFFER_MAX } from "./lib/inbox.mjs";
 import { keyedSend } from "./lib/keyed-send.mjs";
+import { apiUrl, envValue } from "./lib/env.mjs";
 
 // v4.0 MCP-SCOPED-01 (Phase 334) — env-var resolution
 // BOT_TOKEN takes precedence; API_KEY is the legacy v3.37 fallback. AUTH_VALUE
 // is what callApi() emits in `Authorization: Bearer <value>` regardless of
 // which env var supplied it. AUTH_MODE is the LABEL emitted at boot for
 // observability — NEVER log the raw value (INV-02 token plaintext discipline).
-const API_URL = process.env.CHATLYTICS_API_URL || "https://node.chatlytics.ai";
-const BOT_TOKEN = process.env.CHATLYTICS_BOT_TOKEN || "";
-const API_KEY = process.env.CHATLYTICS_API_KEY || "";
+const API_URL = apiUrl();
+const BOT_TOKEN = envValue("CHATLYTICS_BOT_TOKEN");
+const API_KEY = envValue("CHATLYTICS_API_KEY");
 // Bot tokens are session-pinned server-side; bot-token callers never need a session.
 // Legacy api_key callers who need session routing must pass `session` per-call.
 // CHATLYTICS_SESSION is no longer read — removed in v2.7.6 (bot token pins server-side).
@@ -36,7 +37,7 @@ const NO_TOKEN_PROMPT = [
 ].join("\n");
 
 // IN-01: Warn on missing env vars at startup
-if (!process.env.CHATLYTICS_API_URL) {
+if (!envValue("CHATLYTICS_API_URL")) {
   console.error("[chatlytics-mcp] CHATLYTICS_API_URL not set — using default https://node.chatlytics.ai");
 }
 if (AUTH_MODE === "none") {
@@ -241,6 +242,15 @@ function looksLikeJid(s) {
 // in `contacts[]`, flagged by isGroup.
 async function resolveChatId(input) {
   if (looksLikeJid(input)) return input;
+
+  // A phone number needs no lookup, and somebody new isn't in the directory.
+  const digits = /^\s*\+?[\d\s().-]+$/.test(input) ? input.replace(/\D/g, "") : "";
+  if (digits.length >= 7 && digits.length <= 15) {
+    if (digits.startsWith("0")) {
+      throw new Error(`"${input}" has no country code. Pass the whole international number, for example +15550100123.`);
+    }
+    return `${digits}@c.us`;
+  }
 
   const qs = new URLSearchParams({ search: input, limit: "10" });
   const result = await callApi("GET", `/api/v1/directory?${qs.toString()}`);
@@ -562,13 +572,11 @@ if (allow("chatlytics_login")) {
           // (the boot-time botIdentity may be stale after a bot reconfigure).
           let me = null;
           try {
-            const meRes = await fetch(`${API_URL}/api/v1/bot/me`, {
-              headers: { Authorization: `Bearer ${BOT_TOKEN}` },
-              signal: AbortSignal.timeout(10_000),
-            });
-            if (meRes.ok) me = await meRes.json();
-          } catch (_) {
-            // fail-open — identity block simply omitted
+            me = await callApi("GET", "/api/v1/bot/me", undefined, 10_000);
+          } catch (e) {
+            // /health answers without a token, so this is the only check of the token.
+            if (e.status === 401 || e.status === 403) throw e;
+            // anything else is fail-open: the identity block is left out
           }
 
           // Fetch pairings — fail-open; 404 is normal (endpoint not yet live).
@@ -585,6 +593,11 @@ if (allow("chatlytics_login")) {
             identityLines += `\nBot: ${displayName} (fp=${fp})`;
             identityLines += `\nSession: ${sessionId}`;
             identityLines += `\nDefault bot: ${isDefault}`;
+            if (me.session_status?.connected === false) {
+              identityLines +=
+                `\n⚠️ WhatsApp is not connected (${me.session_status.status || "unknown"}). ` +
+                `Open https://app.chatlytics.ai → Sessions and link the phone again if it says so.`;
+            }
           }
 
           if (pairingsData) {
@@ -629,7 +642,7 @@ if (allow("chatlytics_login")) {
           content: [
             {
               type: "text",
-              text: `❌ ${e.message}`,
+              text: e.status ? `❌ ${e.message}` : `❌ Could not reach ${API_URL}: ${e.message}${e.cause?.code ? ` (${e.cause.code})` : ""}`,
             },
           ],
         };

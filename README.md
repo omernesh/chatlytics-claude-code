@@ -14,8 +14,7 @@ The plugin ships:
   `chatlytics_configure`, `chatlytics_daily_summary_history`.
 - **A skill** that teaches Claude Code when and how to use WhatsApp.
 - **WhatsApp inbox** — real-time inbound delivery via a session-driven background
-  listener + 4 companion skills (`/whatsapp`, `/reply-whatsapp`, `/send-whatsapp`,
-  `/react-whatsapp`) + a `SessionStart` hook that starts the listener automatically.
+  listener + 7 companion skills (see [the list](#companion-skills)) + a `SessionStart` hook that starts the listener automatically.
 
 **Works on Windows, macOS, and Linux** — pure Node, no OS-specific code.
 
@@ -64,15 +63,17 @@ claude plugin install chatlytics@chatlytics-claude-code
 
 That fetches a single self-contained bundled MCP server
 (`servers/chatlytics-mcp.bundle.mjs`) plus skills and hooks. **No `npm install`
-needed** — the bundle ships all dependencies inline.
+needed** — the bundle ships all dependencies inline. **This is the only way that gives you the inbox.**
 
-### Install from npm
+### Install from npm (tools only, no inbox)
 
 The plugin is published to npm as
 [`@chatlytics/claude-code`](https://www.npmjs.com/package/@chatlytics/claude-code).
 Install it and run the bundled installer — it copies the MCP server to a stable
 path and registers it user-scoped (same durable install as the scripted path
-below, no git clone required):
+below, no git clone required). It installs the MCP tools, **not** the skills and not the listener, so messages don't
+arrive by themselves. Use it for scripts and servers, and don't install the plugin next to it: you would get every tool
+twice.
 
 ```bash
 npm install -g @chatlytics/claude-code
@@ -87,7 +88,7 @@ npx -p @chatlytics/claude-code chatlytics-mcp-install --token sk_bot_xxx
 
 Re-run after `npm update -g @chatlytics/claude-code` to refresh the stable copy.
 
-### Scripted user-scope install (recommended for operators)
+### Scripted user-scope install (tools only, no inbox)
 
 Plugin-cache directories are version-pinned and wiped on every plugin update.
 For a durable, plugin-manager-independent install, use the bundled installer.
@@ -146,9 +147,9 @@ settings (global `~/.claude/settings.json` recommended):
 ```
 
 Get your bot token from the **Chatlytics dashboard** at
-[app.chatlytics.ai](https://app.chatlytics.ai): go to **Bots**, then reveal and
-copy the `sk_bot_…` token. **The plaintext token appears once — store it
-somewhere safe.** You can rotate it at any time from the same page.
+[app.chatlytics.ai](https://app.chatlytics.ai): go to **Bots → Create Bot**, choose
+the WhatsApp number it uses, and copy the `sk_bot_…` token. **It is shown once, so store it
+somewhere safe.** Lost it? Rotate the token on the same page and use the new one.
 
 `CHATLYTICS_API_URL` is **optional** — it defaults to `https://node.chatlytics.ai`
 (the hosted Chatlytics API) — you normally never need to set it.
@@ -161,6 +162,10 @@ somewhere safe.** You can rotate it at any time from the same page.
   }
 }
 ```
+
+---
+
+**Restart Claude Code** afterwards.
 
 ---
 
@@ -186,8 +191,8 @@ If you see a clear error instead, check the **Troubleshooting** section below.
 
 ## WhatsApp inbox
 
-Once the session starts, the listener runs automatically. Allow-listed contacts
-and groups deliver their messages directly into your conversation:
+The listener starts with **your first message** in a session: type anything, for example "hi". From then on, allow-listed
+contacts and groups deliver their messages directly into your conversation:
 
 ```
 ────────────────────────────────────────
@@ -208,6 +213,24 @@ To receive messages from a contact or group, add them to the allow-list:
 > auto-expires after 8 hours — use `/add-to-allowlist <contact>` to keep them
 > permanently.
 
+> **When does a message reach you?** In a direct chat: when the sender is on the list and, if your bot has a trigger word,
+> uses it. In a group: when the group is on the list and somebody mentions the bot or uses its trigger word.
+
+**Pictures, voice notes and files** show as `[picture]`, `[voice note or audio]`, `[video]`, `[file]` or `[sticker]`. Ask
+Claude to look at one: it saves the file (kept for a day) and can read pictures, PDFs and text. It can't listen to a voice
+note.
+
+**Does Claude ask for permission after every message?** The listener runs as a background command and is started again after
+each delivery. In auto mode nothing is asked. In manual mode, allow these two commands in `~/.claude/settings.json`:
+
+```json
+{
+  "permissions": {
+    "allow": ["Bash(node *wa-poll-once.bundle.mjs*)", "Bash(node *wa-media.mjs*)"]
+  }
+}
+```
+
 ### Companion skills
 
 | Skill | What it does |
@@ -222,15 +245,17 @@ To receive messages from a contact or group, add them to the allow-list:
 
 ### How it works
 
-1. A **SessionStart hook** starts the background poll loop when Claude Code launches.
+1. A **SessionStart hook** tells Claude to start the listener. Claude does that with its first turn.
 2. The listener holds one persistent connection to Chatlytics (the bot stream) and
    receives new messages addressed to your bot the moment they arrive. A server without
    the stream delivers nothing; the listener reports it as an error.
 3. Each incoming message is framed and delivered **into the conversation in real time**.
 4. The **single-consumer guard** ensures only one session listens at a time — open
-   a second Claude Code window and it stands down gracefully.
+   a second Claude Code window and it stands down gracefully. When the first one is closed, start a new session (or use
+   `/clear`) and that one listens.
 
-State lives in `~/.claude/whatsapp-cc/` (lock, cursor). Requires `CHATLYTICS_BOT_TOKEN`.
+State lives in `~/.claude/whatsapp-cc/`: the lock, the position in the stream, the last 20 messages (`state.json`), group
+messages kept as background, and saved files. Requires `CHATLYTICS_BOT_TOKEN`.
 
 ---
 
@@ -267,11 +292,44 @@ Example asks:
 
 ---
 
+## Update
+
+```bash
+claude plugin marketplace update chatlytics-claude-code
+```
+
+```bash
+claude plugin update chatlytics@chatlytics-claude-code
+```
+
+Then restart Claude Code. Your token and the inbox state stay. With the npm or scripted install, run the installer again.
+
+## Remove
+
+```bash
+claude plugin uninstall chatlytics@chatlytics-claude-code
+```
+
+```bash
+claude plugin marketplace remove chatlytics-claude-code
+```
+
+These stay until you delete them:
+
+- the folder `~/.claude/whatsapp-cc/`, which holds received messages and files;
+- `CHATLYTICS_BOT_TOKEN` in `~/.claude/settings.json`. To make the token useless, rotate it or delete the bot in the
+  dashboard.
+
+Did you use the npm or scripted install? Then run `claude mcp remove -s user chatlytics` and delete `~/.chatlytics/mcp/`.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
 | Messages not showing | `CHATLYTICS_BOT_TOKEN` missing or wrong | Verify the token is set in `~/.claude/settings.json` and restart the session |
+| Messages not showing in a new session | The listener starts with your first message | Type anything. Then check `/list-allowlist` |
 | Two sessions open — only one shows messages | Expected behavior — single-consumer guard | The second session stands down by design; close one session |
 | `HTTP 401` | Bad, rotated, or revoked token | Rotate at app.chatlytics.ai → Bots, copy the new `sk_bot_*`, update settings, restart |
 | `HTTP 403` | Token valid but action not permitted | Check the bot's permission scope in the Chatlytics dashboard |

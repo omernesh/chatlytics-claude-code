@@ -25477,10 +25477,20 @@ request_id: ${id}` };
   }
 }
 
+// lib/env.mjs
+function envValue(name, env = process.env) {
+  const value = (env[name] ?? "").trim();
+  return /^\$\{[^}]*\}$/.test(value) ? "" : value;
+}
+var DEFAULT_API_URL = "https://node.chatlytics.ai";
+function apiUrl(env = process.env) {
+  return (envValue("CHATLYTICS_API_URL", env) || DEFAULT_API_URL).replace(/\/+$/, "");
+}
+
 // chatlytics-mcp.js
-var API_URL = process.env.CHATLYTICS_API_URL || "https://node.chatlytics.ai";
-var BOT_TOKEN = process.env.CHATLYTICS_BOT_TOKEN || "";
-var API_KEY = process.env.CHATLYTICS_API_KEY || "";
+var API_URL = apiUrl();
+var BOT_TOKEN = envValue("CHATLYTICS_BOT_TOKEN");
+var API_KEY = envValue("CHATLYTICS_API_KEY");
 var AUTH_VALUE = BOT_TOKEN || API_KEY;
 var AUTH_MODE = BOT_TOKEN ? "bot_token" : API_KEY ? "api_key" : "none";
 var NO_TOKEN_PROMPT = [
@@ -25493,7 +25503,7 @@ var NO_TOKEN_PROMPT = [
   "Then add it to the `env` block of your `.claude/settings.json` as `CHATLYTICS_BOT_TOKEN` and restart Claude Code.",
   "You can re-check anytime with the `chatlytics_login` tool."
 ].join("\n");
-if (!process.env.CHATLYTICS_API_URL) {
+if (!envValue("CHATLYTICS_API_URL")) {
   console.error("[chatlytics-mcp] CHATLYTICS_API_URL not set \u2014 using default https://node.chatlytics.ai");
 }
 if (AUTH_MODE === "none") {
@@ -25623,6 +25633,13 @@ function looksLikeJid(s) {
 }
 async function resolveChatId(input) {
   if (looksLikeJid(input)) return input;
+  const digits = /^\s*\+?[\d\s().-]+$/.test(input) ? input.replace(/\D/g, "") : "";
+  if (digits.length >= 7 && digits.length <= 15) {
+    if (digits.startsWith("0")) {
+      throw new Error(`"${input}" has no country code. Pass the whole international number, for example +15550100123.`);
+    }
+    return `${digits}@c.us`;
+  }
   const qs = new URLSearchParams({ search: input, limit: "10" });
   const result = await callApi("GET", `/api/v1/directory?${qs.toString()}`);
   const rows = Array.isArray(result?.contacts) ? result.contacts : [];
@@ -25854,12 +25871,9 @@ if (allow("chatlytics_login")) {
         if (AUTH_MODE === "bot_token") {
           let me = null;
           try {
-            const meRes = await fetch(`${API_URL}/api/v1/bot/me`, {
-              headers: { Authorization: `Bearer ${BOT_TOKEN}` },
-              signal: AbortSignal.timeout(1e4)
-            });
-            if (meRes.ok) me = await meRes.json();
-          } catch (_) {
+            me = await callApi("GET", "/api/v1/bot/me", void 0, 1e4);
+          } catch (e) {
+            if (e.status === 401 || e.status === 403) throw e;
           }
           const pairingsData = await fetchBotPairings();
           if (me) {
@@ -25873,6 +25887,10 @@ Bot: ${displayName} (fp=${fp})`;
 Session: ${sessionId}`;
             identityLines += `
 Default bot: ${isDefault}`;
+            if (me.session_status?.connected === false) {
+              identityLines += `
+\u26A0\uFE0F WhatsApp is not connected (${me.session_status.status || "unknown"}). Open https://app.chatlytics.ai \u2192 Sessions and link the phone again if it says so.`;
+            }
           }
           if (pairingsData) {
             const pairings = Array.isArray(pairingsData?.pairings) ? pairingsData.pairings : Array.isArray(pairingsData) ? pairingsData : [];
@@ -25906,7 +25924,7 @@ Inbound: ${inbox.transport} (configured: ${TRANSPORT}) \u2014 ${inbox.detail}` :
           content: [
             {
               type: "text",
-              text: `\u274C ${e.message}`
+              text: e.status ? `\u274C ${e.message}` : `\u274C Could not reach ${API_URL}: ${e.message}${e.cause?.code ? ` (${e.cause.code})` : ""}`
             }
           ]
         };

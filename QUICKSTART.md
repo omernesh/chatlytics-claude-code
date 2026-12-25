@@ -17,11 +17,11 @@ Goal: send your first WhatsApp message from Claude Code and receive replies in r
 ## 2. Get your bot token
 
 1. Go to [app.chatlytics.ai](https://app.chatlytics.ai) and sign in.
-2. Navigate to **Bots**.
-3. Reveal and copy your `sk_bot_…` token.
+2. Go to **Bots → Create Bot** and choose the WhatsApp number it uses.
+3. Copy the `sk_bot_…` token.
 
-That token is your `CHATLYTICS_BOT_TOKEN`. The plaintext is shown once — store
-it somewhere safe. You can rotate it from the same page at any time.
+That token is your `CHATLYTICS_BOT_TOKEN`. It is shown once, so store
+it somewhere safe. Lost it? Rotate it on the same page.
 
 ---
 
@@ -94,14 +94,14 @@ Ask Claude:
 
 > send "hello from claude code" to Omer on WhatsApp
 
-Claude will resolve the name, send the message, and confirm with the message ID.
+A phone number works too, with its country code: `+15550100123`. Claude resolves the name, sends the message, and confirms.
 Check your phone — the message should be there.
 
 ---
 
 ## 7. Receive messages in real time
 
-The session-start hook fires automatically. To receive a contact's messages,
+The listener starts with your first message in a session, so type anything first. To receive a contact's messages,
 add them to the allow-list:
 
 ```
@@ -115,6 +115,9 @@ The next message they send will appear directly in your conversation:
 📱 whatsapp message from Omer: "got it, thanks"
 ────────────────────────────────────────
 ```
+
+A picture shows as `[picture]`: ask Claude to look at it. A group only reaches you when it is on the list and somebody
+mentions the bot or uses its trigger word.
 
 To reply:
 
@@ -133,7 +136,7 @@ have two sessions open, close the second one to hand the listener back.
 |---------|-----|
 | `❌ HTTP 401` | Token wrong or rotated — update `CHATLYTICS_BOT_TOKEN` in settings and restart |
 | `❌ HTTP 403` | Token valid but action blocked — check the bot's permission scope in the Chatlytics dashboard |
-| Messages not showing | Verify `CHATLYTICS_BOT_TOKEN` is set; restart the session; check `/list-allowlist` |
+| Messages not showing | Verify `CHATLYTICS_BOT_TOKEN` is set; restart the session and type anything; check `/list-allowlist` |
 | Request times out | `CHATLYTICS_API_URL` is pointing somewhere wrong — reset it to `https://node.chatlytics.ai` |
 | Tools not found | Restart Claude Code after install |
 | `webhook_registered` not true | Session disconnected — re-scan QR at app.chatlytics.ai → Sessions |
@@ -151,6 +154,8 @@ have two sessions open, close the second one to hand the listener back.
 | `/add-to-allowlist <contact-or-group> [dm\|group]` | Allow a contact/group's messages |
 | `/list-allowlist` | Show the allow-list |
 | `/remove-from-allowlist <contact-or-group> [dm\|group]` | Remove from the allow-list |
+
+To update or remove the plugin, see [README.md](./README.md#update).
 
 For the full tool reference and advanced examples, see
 [README.md](./README.md) and [docs/TOOLS.md](./docs/TOOLS.md).

@@ -11,6 +11,7 @@ problems from auth problems.
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
 | `⚠️ Chatlytics needs a bot token...` onboarding prompt | Neither `CHATLYTICS_BOT_TOKEN` nor `CHATLYTICS_API_KEY` is set | Create a bot at https://app.chatlytics.ai → Bots → Create Bot, add `CHATLYTICS_BOT_TOKEN` to your settings `env` block (or re-run `node scripts/install.mjs --token ...`), restart Claude Code. |
+| `Failed to parse URL from ${CHATLYTICS_API_URL}/…` | Versions up to 3.2.1 needed `CHATLYTICS_API_URL` although the guide called it optional | Update the plugin, or set `CHATLYTICS_API_URL` to `https://node.chatlytics.ai` in the `env` block, and restart. |
 | `Chatlytics API rejected the credential (HTTP 401)` | Token wrong, revoked, rotated past its 24h grace window — or something is stripping/rewriting the `Authorization: Bearer` header | Rotate at app.chatlytics.ai → Bots → rotate-token, copy the new `sk_bot_*`, update settings (or `install.mjs --token`), restart. Note the API uses `Authorization: Bearer`, **not** `X-Api-Key`. |
 | `Chatlytics API rejected the credential (HTTP 403)` | Credential valid but the bot's `permission_scope` blocks the action | Use a tool inside the bot's allowed actions, or update the scope at app.chatlytics.ai → Bots → Permissions. |
 | `403 bot_action_not_dispatchable` from `chatlytics_dispatch` | Bot tokens are confined to a dispatchable-actions allowlist on `/api/v1/actions` — admin/destructive verbs are operator-only | Use the operator api_key path for admin operations, or stay within the dispatchable set (`chatlytics_actions` lists the catalog). |
@@ -58,7 +59,7 @@ cd servers
 npm test
 ```
 
-Runs 15 bundle-behavior assertions against a local mock server (no
+Runs the unit tests and the bundle-behavior assertions against a local mock server (no
 credentials needed). Additionally, when **both** `CHATLYTICS_API_URL` and
 `CHATLYTICS_API_KEY` are set, it first runs a live check: `GET /health` with
 the bearer, asserting `webhook_registered: true`. The live phase is skipped

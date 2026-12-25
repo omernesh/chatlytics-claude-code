@@ -8,8 +8,18 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
 
 ## [Unreleased]
 
+### Before you update
+
+- Restart Claude Code. A session that is still running keeps the old listener.
+- The last 20 messages are now kept in `~/.claude/whatsapp-cc/state.json` on this computer, and files that you had opened
+  for a day in `media/` next to it. See "Remove" in the README.
+
 ### Added
 
+- **`/add-to-allowlist`.** The guides named it, but the plugin didn't have it.
+- **Pictures, voice notes and files.** The line says what came, and Claude can save and open the file.
+- `chatlytics_login` says when the WhatsApp number isn't connected.
+- The README says how to update and remove the plugin, and when Claude asks for permission.
 - **Group messages that don't call the bot no longer wake the session**
   (chatlytics#139). The server can send a bot every message of its groups and
   marks the ones it should only read (`dispatch.reply_expected: false`). They
@@ -22,6 +32,18 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
 
 ### Fixed
 
+- **With only the bot token set, nothing worked.** Every tool failed with `Failed to parse URL from ${CHATLYTICS_API_URL}`,
+  although the guide calls that setting optional. A missing token was also taken for a token, so the help for new users
+  never showed.
+- **`chatlytics_login` said "✅ Connected" with a wrong or replaced token.**
+- **No messages after a restart within three minutes, or after `/clear`.** The new session believed that another one was
+  still listening. The session now gives the inbox back when it ends.
+- **`/whatsapp`, `/reply-whatsapp` and `/react-whatsapp` found no messages.** They read a file that nothing has written
+  since 2.7.0.
+- **A new phone number couldn't be written to**, only contacts that were already known.
+- `/list-allowlist` and `/remove-from-allowlist` stopped when `CHATLYTICS_API_URL` wasn't set, and took "everyone" for an
+  empty list.
+- After a compaction Claude could forget to start the listener again.
 - **A retry no longer sends the same message twice** (chatlytics#2021). Every
   `chatlytics_send` now carries a `request_id`, shown in the result; pass it
   again to retry the same message. When the answer is slow or gets lost, the

@@ -18,6 +18,8 @@ header: `Authorization: Bearer <value>`. There is no `X-Api-Key` header —
 if you see 401s with an otherwise-correct token, check that nothing in your
 stack is rewriting the auth header.
 
+A variable that arrives as the literal text `${NAME}` counts as not set.
+
 If **neither** variable is set, the server boots in `none` mode: data tools
 return a get-a-token onboarding prompt instead of a raw 401, and
 `chatlytics_health` / `chatlytics_login` remain usable for diagnostics.
