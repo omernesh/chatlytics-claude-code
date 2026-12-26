@@ -51,7 +51,8 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
   again to retry the same message. When the answer is slow or gets lost, the
   tool asks the server what became of the send instead of reporting a failure.
 - **A long message that was only partly delivered is no longer reported as sent** (#2). The result says how many parts
-  arrived and gives the text that is missing, so Claude sends only that instead of the whole message.
+  arrived and gives the text that is missing, so Claude sends only that instead of the whole message. A part that
+  WhatsApp didn't confirm in time is shown apart, because it may have arrived: Claude checks the chat first.
 
 ## [3.2.1] — 2026-12-23
 
