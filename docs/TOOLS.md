@@ -50,6 +50,9 @@ chatlytics_send(to, text, session?, request_id?)
 - `request_id` — every send carries one, and the server sends each id at most
   once. Leave it out for a new message; the result shows the id that was made.
   To retry the **same** message, pass that id again.
+- A long text goes out in several parts. If a later part fails, the result is an
+  error that says how many parts arrived and gives the text that didn't. Send
+  only that text, as a new message; never the whole message again.
 - If the answer is slow or gets lost, the tool asks the server what became of
   the send and says so: sent, partly sent, still sending, not delivered, or
   unknown. That takes up to about a minute, so keep your MCP client's tool-call

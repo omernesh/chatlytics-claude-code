@@ -41,7 +41,7 @@ test("the caller's id is used, and a replay says nothing was sent again", async 
 test("lost answer: the server's record decides, and the send is posted once", async () => {
   for (const [state, isError, says] of [
     [{ status: "sent", outcome: { message_id: "m1" } }, false, /^Sent\..*m1/s],
-    [{ status: "partial", outcome: { remaining_chunks: ["x"] } }, true, /Only part.*remaining_chunks/s],
+    [{ status: "partial", outcome: { partial: true, chunks: 3, chunks_sent: 1, message_ids: ["m1"] } }, true, /^Only part.*1 of 3 parts.*Read the chat.*m1/s],
     ["not_found", true, /^Not delivered/],
     ["unknown", true, /^Delivery unknown.*Don't send it again/],
   ]) {
@@ -94,4 +94,30 @@ test("a real refusal is passed on with the id, without a lookup", async () => {
 test("an id already used for another message: asks to leave it out", async () => {
   const r = await run({ requestId: "used", post: () => { throw answered(422, { code: "idempotency_key_reused" }); } });
   assert.match(r.text, /leave request_id out/);
+});
+
+test("part of a long message failed (207): not sent, and only the missing text is handed back (#2)", async () => {
+  const r = await run({
+    post: () => ({
+      ok: false, partial: true, error: "partial_delivery", chunks: 3, chunks_sent: 1, chunks_remaining: 2,
+      message_id: "m1", message_ids: ["m1"], remaining_chunks: ["second part\n\n", "third part"],
+    }),
+  });
+  assert.equal(r.isError, true);
+  assert.match(r.text, /^Only part of the message was delivered \(1 of 3 parts\)\. Don't send the whole message again\./);
+  assert.ok(r.text.includes("--- not delivered ---\nsecond part\n\nthird part\n--- end ---"));
+  assert.ok(r.text.includes("m1"));
+  // The old id would only replay this answer, so it isn't offered for the rest.
+  assert.ok(!r.text.includes(r.id));
+  assert.equal(r.calls.length, 1);
+});
+
+test("a replayed partial send no longer has the missing text: read the chat, never send it all (#2)", async () => {
+  const r = await run({
+    requestId: "p1",
+    post: () => ({ ok: false, partial: true, error: "partial_delivery", chunks: 3, chunks_sent: 2, idempotent_replay: true }),
+  });
+  assert.equal(r.isError, true);
+  assert.match(r.text, /\(2 of 3 parts\)\. Don't send the whole message again\. Read the chat/);
+  assert.ok(!r.text.includes("not delivered ---"));
 });

@@ -25433,11 +25433,23 @@ function outcomeOpen(err) {
   if (err.data?.code === "idempotency_in_progress") return true;
   return err.status >= 500 && (typeof err.data !== "object" || err.data === null);
 }
+function partlySent(data) {
+  const missing = Array.isArray(data?.remaining_chunks) ? data.remaining_chunks.join("") : "";
+  const counts = data?.chunks_sent && data?.chunks ? ` (${data.chunks_sent} of ${data.chunks} parts)` : "";
+  const ids = data?.message_ids?.length ? `
+Delivered message ids: ${data.message_ids.join(", ")}` : "";
+  const next = missing ? `Send only the text between the two lines below, as a new message without request_id.${ids}
+--- not delivered ---
+${missing}
+--- end ---` : `Read the chat to see where it stops, then send only the missing rest, as a new message without request_id.${ids}`;
+  return { isError: true, text: `Only part of the message was delivered${counts}. Don't send the whole message again. ${next}` };
+}
 async function keyedSend({ call, body, requestId, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const id = requestId?.trim() || `cc-${randomUUID()}`;
   const started = now();
   try {
     const data = await call("POST", "/api/v1/send", { ...body, request_id: id }, SEND_TIMEOUT_MS);
+    if (data?.partial === true) return partlySent(data);
     const replay = data?.idempotent_replay === true ? "Already sent earlier under this request_id, not sent again.\n" : "";
     return { isError: false, text: `${replay}${JSON.stringify(data, null, 2)}
 request_id: ${id}` };
@@ -25465,7 +25477,7 @@ ${JSON.stringify(state.outcome, null, 2)}` : "";
       return { isError: false, text: `Sent. The answer was slow or got lost, but the server confirms this send.${outcome}
 request_id: ${id}` };
     case "partial":
-      return { isError: true, text: `Only part of the message was delivered. Send only the missing part, as a new message.${outcome}` };
+      return partlySent(state.outcome);
     case "in_progress":
       return { isError: false, text: `Still sending, not finished yet. Don't send it under a new id. ${again(id)} in a few seconds to get the result; nothing is sent twice.` };
     case "not_found":
