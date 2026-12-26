@@ -883,6 +883,25 @@ describe("inbox daemon (wa-poll-once.bundle.mjs) over the stream", { skip: !exis
     }
   });
 
+  test("a listener stopped while it looks up a name doesn't lose the message (#13)", async () => {
+    let answer = false;
+    const fake = await startFakeStreamServer({ http: () => !answer });   // the first lookup never gets an answer
+    const home = mkdtempSync(join(tmpdir(), "cc3-daemon-"));
+    try {
+      fake.enqueue({ chat_type: "dm", entity_jid: "1@c.us", sender_jid: "1@c.us", sender_name: "()", text: "important" }, "A");
+      const first = runDaemon(fake, home, [], {}, 3000);
+      assert.ok(await until(() => fake.state.httpRequests.length > 0));
+      assert.equal((await first).out, "");
+      answer = true;
+      const j = JSON.parse((await runDaemon(fake, home)).out);
+      assert.deepEqual(j.lines, ['whatsapp message from (): "important"']);
+      assert.deepEqual(fake.state.acks, [1]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      await fake.close();
+    }
+  });
+
   test("group messages that don't call the bot never end the listener; the next call carries them (chatlytics#139)", async () => {
     const fake = await startFakeStreamServer();
     const home = mkdtempSync(join(tmpdir(), "cc3-daemon-"));
