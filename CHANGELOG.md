@@ -8,6 +8,8 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
 
 ## [Unreleased]
 
+## [3.3.0] — 2026-12-27
+
 ### Before you update
 
 - Restart Claude Code. A session that is still running keeps the old listener.
