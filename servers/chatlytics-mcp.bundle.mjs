@@ -25315,6 +25315,62 @@ var StreamInbox = class {
   }
 };
 
+// lib/keyed-send.mjs
+import { randomUUID } from "node:crypto";
+var SEND_TIMEOUT_MS = 4e4;
+var TOTAL_BUDGET_MS = 52e3;
+var LOOKUP_TIMEOUT_MS = 5e3;
+var LOOKUP_EVERY_MS = 3e3;
+var again = (id) => `Call this tool again with the same arguments and request_id "${id}"`;
+function outcomeOpen(err) {
+  if (err?.status === void 0) return true;
+  if (err.data?.code === "idempotency_in_progress") return true;
+  return err.status >= 500 && (typeof err.data !== "object" || err.data === null);
+}
+async function keyedSend({ call, body, requestId, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  const id = requestId?.trim() || `cc-${randomUUID()}`;
+  const started = now();
+  try {
+    const data = await call("POST", "/api/v1/send", { ...body, request_id: id }, SEND_TIMEOUT_MS);
+    const replay = data?.idempotent_replay === true ? "Already sent earlier under this request_id, not sent again.\n" : "";
+    return { isError: false, text: `${replay}${JSON.stringify(data, null, 2)}
+request_id: ${id}` };
+  } catch (err) {
+    if (!outcomeOpen(err)) {
+      const next = err.data?.code === "send_outcome_unknown" ? "It may or may not have been delivered. Don't send it again under a new id; check the chat first." : err.data?.code === "idempotency_key_reused" ? "For a new message, leave request_id out." : `If you try this same message again, pass request_id "${id}".`;
+      return { isError: true, text: `${err.message}
+${next}` };
+    }
+  }
+  let state = null;
+  for (; ; ) {
+    try {
+      state = await call("GET", `/api/v1/send/${encodeURIComponent(id)}`, void 0, LOOKUP_TIMEOUT_MS);
+    } catch {
+    }
+    if (state && state.status !== "in_progress") break;
+    if (now() - started + LOOKUP_EVERY_MS + LOOKUP_TIMEOUT_MS > TOTAL_BUDGET_MS) break;
+    await sleep(LOOKUP_EVERY_MS);
+  }
+  const outcome = state?.outcome ? `
+${JSON.stringify(state.outcome, null, 2)}` : "";
+  switch (state?.status) {
+    case "sent":
+      return { isError: false, text: `Sent. The answer was slow or got lost, but the server confirms this send.${outcome}
+request_id: ${id}` };
+    case "partial":
+      return { isError: true, text: `Only part of the message was delivered. Send only the missing part, as a new message.${outcome}` };
+    case "in_progress":
+      return { isError: false, text: `Still sending, not finished yet. Don't send it under a new id. ${again(id)} in a few seconds to get the result; nothing is sent twice.` };
+    case "not_found":
+      return { isError: true, text: `Not delivered. ${again(id)} to send it; nothing is sent twice.` };
+    case "unknown":
+      return { isError: true, text: `Delivery unknown: WhatsApp did not confirm it in time. Don't send it again under a new id; check the chat first.${outcome}` };
+    default:
+      return { isError: true, text: `Delivery unknown: no answer from Chatlytics, and its status could not be read. ${again(id)}; nothing is sent twice.` };
+  }
+}
+
 // chatlytics-mcp.js
 var API_URL = process.env.CHATLYTICS_API_URL || "https://node.chatlytics.ai";
 var BOT_TOKEN = process.env.CHATLYTICS_BOT_TOKEN || "";
@@ -25339,11 +25395,14 @@ if (AUTH_MODE === "none") {
 } else {
   console.error(`[chatlytics-mcp] Auth mode: ${AUTH_MODE}`);
 }
-async function callApi(method, path, body) {
+function apiError(status, data, message) {
+  return Object.assign(new Error(message), { status, data });
+}
+async function callApi(method, path, body, timeoutMs = 3e4) {
   const url = `${API_URL}${path}`;
   const headers = { "Content-Type": "application/json" };
   if (AUTH_VALUE) headers["Authorization"] = `Bearer ${AUTH_VALUE}`;
-  const opts = { method, headers, signal: AbortSignal.timeout(3e4) };
+  const opts = { method, headers, signal: AbortSignal.timeout(timeoutMs) };
   if (body) opts.body = JSON.stringify(body);
   const res = await fetch(url, opts);
   const text = await res.text();
@@ -25356,11 +25415,13 @@ async function callApi(method, path, body) {
   if (!res.ok) {
     if (res.status === 401 || res.status === 403) {
       const rawBody = typeof data === "string" ? data : JSON.stringify(data);
-      throw new Error(
+      throw apiError(
+        res.status,
+        data,
         `Chatlytics API rejected the credential (HTTP ${res.status}). Verify CHATLYTICS_BOT_TOKEN (preferred, v4.0+) or CHATLYTICS_API_KEY (legacy v3.37) in your .claude/settings.json matches the value from https://app.chatlytics.ai. Run 'chatlytics_health' or 'chatlytics_login' to retest. Raw response: ${rawBody.slice(0, 300)}`
       );
     }
-    throw new Error(`HTTP ${res.status}: ${typeof data === "string" ? data : JSON.stringify(data)}`);
+    throw apiError(res.status, data, `HTTP ${res.status}: ${typeof data === "string" ? data : JSON.stringify(data)}`);
   }
   return data;
 }
@@ -25495,9 +25556,10 @@ if (allow("chatlytics_send")) {
     {
       to: external_exports.string().describe("Contact name, phone number, or chat ID"),
       text: external_exports.string().describe("Message text to send"),
-      session: external_exports.string().optional().describe("Session ID (uses default if omitted)")
+      session: external_exports.string().optional().describe("Session ID (uses default if omitted)"),
+      request_id: external_exports.string().max(255).optional().describe("Leave out for a new message: one is made and shown in the result. To retry the SAME message, pass the request_id from that result; it is never sent twice")
     },
-    async ({ to, text, session }) => {
+    async ({ to, text, session, request_id }) => {
       if (AUTH_MODE === "none") {
         return { isError: true, content: [{ type: "text", text: NO_TOKEN_PROMPT }] };
       }
@@ -25528,14 +25590,18 @@ if (allow("chatlytics_send")) {
 \u26A0\uFE0F Could not auto-grant DM access (${e.message}); attempting send anyway.`;
           }
         }
-        const result = await callApi("POST", "/api/v1/send", {
-          chatId,
-          text,
-          // Bot tokens: session is server-pinned — omit. Legacy api_key: caller must
-          // pass `session` per-call (CHATLYTICS_SESSION removed in v2.7.6).
-          session: session || void 0
+        const result = await keyedSend({
+          call: callApi,
+          requestId: request_id,
+          body: {
+            chatId,
+            text,
+            // Bot tokens: session is server-pinned — omit. Legacy api_key: caller must
+            // pass `session` per-call (CHATLYTICS_SESSION removed in v2.7.6).
+            session: session || void 0
+          }
         });
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) + grantNote }] };
+        return { isError: result.isError, content: [{ type: "text", text: result.text + grantNote }] };
       } catch (e) {
         return { isError: true, content: [{ type: "text", text: e.message }] };
       }
