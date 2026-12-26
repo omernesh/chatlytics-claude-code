@@ -270,7 +270,7 @@ function makeMockServer({
         if (pathOnly === "/health" && req.method === "GET") {
           response.statusCode = 200;
           response.setHeader("Content-Type", "application/json");
-          response.end(JSON.stringify({ status: "ok", webhook_registered: true, sessions: 1 }));
+          response.end(JSON.stringify({ status: "ok", webhook_registered: true }));
           return;
         }
 

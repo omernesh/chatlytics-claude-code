@@ -63,8 +63,12 @@ Read `/api/v1/bot/me` again. Only when the JID is in `.access_policy.<scope>.ent
 
 Then say what calls the bot, if it matters:
 
-- **Group:** messages reach the bot when somebody mentions it or uses its trigger word.
+- **Group:** a message reaches the bot when it uses the bot's trigger word or, if the trigger is `@`, mentions it.
 - **DM:** if the bot has a trigger word, the message needs it.
+
+If the answer to the PATCH has the new JID in `dm_reply_not_enabled`, the contact can write to the bot, but the bot can't
+write to them yet. Say so: `chatlytics_send` gives the bot 8 hours of access each time it needs them. For lasting access
+the owner turns on "Let the bot give itself permanent access" in the bot's permissions, and then the list is saved again.
 
 Report errors plainly: 401 → the bot token is invalid or was replaced; 400 → the server's message.
 

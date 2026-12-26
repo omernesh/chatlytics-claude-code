@@ -111,7 +111,7 @@ The post-install verification tool. Checks `/health` and asserts
 `webhook_registered: true`. On success returns:
 
 ```
-✅ Connected to Chatlytics at <URL> (auth mode: bot_token). Webhook registered. Sessions: N.
+✅ Connected to Chatlytics at <URL> (auth mode: bot_token). Webhook registered.
 Bot: <display_name> (fp=<8-char fingerprint>)
 Session: <session_id>
 Default bot: yes|no
@@ -131,15 +131,17 @@ fingerprint (INV-02).
 chatlytics_dispatch(action, target?, parameters?, session?)
 ```
 
-Generic dispatcher for everything beyond send/read/search: `createGroup`,
-`sendPoll`, `react`, `muteChat`, label management, presence, profile, media
-sends, etc. Discover names with `chatlytics_actions`.
+Generic dispatcher for what send/read/search don't cover: `react`, `pin`,
+`archiveChat`, `edit`, `unsend`, and lookups of groups, contacts and labels.
+Discover names with `chatlytics_actions`. The plugin has no tool for polls and
+media with a bot token (see below).
 
 **Bot-token scoping (server v4.5.4+):** on `POST /api/v1/actions`, bot tokens
 are confined to a server-side dispatchable-actions allowlist — admin and
 destructive verbs are not dispatchable and return
 `403 bot_action_not_dispatchable`. Send-class verbs are also denied on this
-route for bots (`403 bot_send_via_dispatch_denied`) — text sends must go
+route for bots, polls and media included (`403 bot_send_via_dispatch_denied`)
+— text sends must go
 through `chatlytics_send`, which targets the gated `/api/v1/send` route where
 pairing and session-pin checks run. Per-verb `actions_denied` in the bot's
 `permission_scope` is authoritative on top of the allowlist. The legacy

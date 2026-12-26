@@ -216,7 +216,7 @@ function clampPollTimeout(value) {
   return Math.min(Math.max(MIN_POLL_TIMEOUT_MS, n), MAX_POLL_TIMEOUT_MS);
 }
 
-const server = new McpServer({ name: "chatlytics", version: "3.3.0" });
+const server = new McpServer({ name: "chatlytics", version: "3.3.1" });
 
 // Detect WhatsApp JID-shaped strings. WAHA uses 4 suffix families:
 //   <phone>@c.us           — 1:1 contacts
@@ -328,36 +328,33 @@ if (allow("chatlytics_send")) {
         // and returns an actionable 400 if absent (surfaced verbatim to the LLM).
         // Bot-token callers: session is server-pinned, so `session` is optional.
         const chatId = await resolveChatId(to);
-        // bot-access-grants (v2.4.0) — AUTO-GRANT 8h DM access when sending to a
-        // recipient who is NOT in this bot's DM allow-list, so their REPLY routes
-        // back to this bot's inbox (dm-paired) instead of being dropped. Without
-        // this, you can message a new number from Claude Code but never see their
-        // answer. Bot-token mode + DM (@c.us) only; the grant also creates the
-        // outbound pairing the send needs (INV-09). Auto-expires after 8h. The
-        // probe/grant is best-effort: a failure never blocks the send (the
-        // server's pairing gate stays the source of truth).
+        // Somebody new gets 8 hours of access before the send, so that their REPLY reaches
+        // this bot too. Somebody on the allow-list is heard already, but that doesn't mean the
+        // bot may write to them: the server saves a list without the pairing unless the owner
+        // allowed permanent access. No route shows the pairing, so the send decides: only when
+        // it is refused with bot_unpaired do they get the 8 hours, and it is sent once more
+        // (#17). Bot token and direct chats only. A failed check never blocks the send.
+        const isBotDm = AUTH_MODE === "bot_token" && chatId.endsWith("@c.us");
         let grantNote = "";
-        if (AUTH_MODE === "bot_token" && chatId.endsWith("@c.us")) {
+        const grantAccess = async (why) => {
+          const g = await callApi("POST", "/api/v1/bot/me/access-grants", { jid: chatId, scope: "dm", hours: 8 });
+          if (!g?.ok) return false;
+          const until = g.expires_at ? new Date(g.expires_at * 1000).toISOString() : "~8h";
+          grantNote = `\n\nℹ️ ${chatId} ${why} (until ${until}). Auto-expires.`;
+          return true;
+        };
+        if (isBotDm) {
           try {
             const me = await callApi("GET", "/api/v1/bot/me");
             const dm = me?.access_policy?.dm;
-            const alreadyAllowed =
-              dm?.type === "allow_all" ||
-              (Array.isArray(dm?.entries) && dm.entries.includes(chatId));
-            if (!alreadyAllowed) {
-              const g = await callApi("POST", "/api/v1/bot/me/access-grants", {
-                jid: chatId,
-                scope: "dm",
-                hours: 8,
-              });
-              if (g?.ok) {
-                const until = g.expires_at
-                  ? new Date(g.expires_at * 1000).toISOString()
-                  : "~8h";
-                grantNote =
-                  `\n\nℹ️ ${chatId} wasn't in your allow-list — granted 8h DM access ` +
-                  `(until ${until}) so their reply reaches you here. Auto-expires.`;
-              }
+            const heard = dm?.type === "allow_all" || (Array.isArray(dm?.entries) && dm.entries.includes(chatId));
+            if (!heard) {
+              // A new grant replaces the old one. DO NOT cut a longer or permanent access to 8 hours.
+              const own = await callApi("GET", "/api/v1/bot/me/access-grants").catch(() => null);
+              const longer = own?.grants?.some?.(
+                (g) => g.entity_jid === chatId && g.scope === "dm" && (g.expires_at === null || g.expires_at > Date.now() / 1000 + 8 * 3600)
+              );
+              if (!longer) await grantAccess("wasn't in your allow-list — granted 8h DM access so their reply reaches you here");
             }
           } catch (e) {
             grantNote = `\n\n⚠️ Could not auto-grant DM access (${e.message}); attempting send anyway.`;
@@ -373,6 +370,9 @@ if (allow("chatlytics_send")) {
             // pass `session` per-call (CHATLYTICS_SESSION removed in v2.7.6).
             session: session || undefined,
           },
+          onUnpaired: isBotDm
+            ? () => grantAccess("can write to this bot, but the bot couldn't write to them yet — granted 8h DM access").catch(() => false)
+            : undefined,
         });
         return { isError: result.isError, content: [{ type: "text", text: result.text + grantNote }] };
       } catch (e) {
@@ -544,11 +544,6 @@ if (allow("chatlytics_login")) {
       try {
         const result = await callApi("GET", "/health");
         const webhookOk = result?.webhook_registered === true;
-        const sessions = Array.isArray(result?.sessions)
-          ? result.sessions.length
-          : typeof result?.sessions === "number"
-            ? result.sessions
-            : "unknown";
         if (!webhookOk) {
           return {
             isError: true,
@@ -597,10 +592,11 @@ if (allow("chatlytics_login")) {
             identityLines += `\nDefault bot: ${isDefault}`;
             // An old check, or a muted connection, doesn't say that the phone is off.
             const wa = me.session_status;
+            if (wa?.connected === true) identityLines += `\nWhatsApp: connected`;
             if (wa?.stale === false && ["STOPPED", "FAILED", "PAIRING"].includes(wa.status)) {
               identityLines +=
                 `\n⚠️ WhatsApp is not connected (${wa.status}). ` +
-                `Open https://app.chatlytics.ai → Sessions and link the phone again if it says so.`;
+                `Open https://app.chatlytics.ai → Connections and link the phone again if it says so.`;
             }
           }
 
@@ -633,7 +629,7 @@ if (allow("chatlytics_login")) {
               type: "text",
               text:
                 `✅ Connected to Chatlytics at ${API_URL} (auth mode: ${AUTH_MODE}). ` +
-                `Webhook registered. Sessions: ${sessions}.` +
+                `Webhook registered.` +
                 identityLines +
                 (inbox ? `\nInbound: ${inbox.transport} (configured: ${TRANSPORT}) — ${inbox.detail}` : ""),
             },
@@ -656,15 +652,15 @@ if (allow("chatlytics_login")) {
 }
 
 // 7. Dispatch any Chatlytics channel action by name (CC-P9).
-// Chatlytics exposes ~100 WhatsApp actions (groups, polls, reactions, media,
-// status, presence, labels, etc). chatlytics_send/read/search cover the 6
-// most common operations; this tool covers everything else.
+// chatlytics_send/read/search cover the common operations; this tool runs the other actions
+// of the catalog. DO NOT name a send (sendPoll, sendImage, …) as an example: the server
+// refuses every send with a bot token here (bot_send_via_dispatch_denied, #17).
 if (allow("chatlytics_dispatch")) {
   server.tool(
     "chatlytics_dispatch",
-    "Dispatch any Chatlytics channel action by name. Use chatlytics_actions to list the full catalog (~100 actions including createGroup, sendPoll, muteChat, addLabel, setProfilePicture, etc). Use chatlytics_send/read/search for the 6 common operations — this is for everything else.",
+    "Dispatch any Chatlytics channel action by name. Use chatlytics_actions to list the full catalog (~100 actions, e.g. react, pin, archiveChat, getGroup). With a bot token the server refuses every send here (polls, pictures, files; text goes through chatlytics_send), and changing groups or contacts needs the owner's permission in the bot's settings.",
     {
-      action: z.string().describe("Action name from the Chatlytics catalog (e.g. 'createGroup', 'sendPoll', 'muteChat')"),
+      action: z.string().describe("Action name from the Chatlytics catalog (e.g. 'react', 'pin', 'getGroup')"),
       target: z.string().optional().describe("Chat ID, JID, or contact/group name (action-dependent)"),
       parameters: z.record(z.any()).optional().describe("Action-specific parameters object"),
       session: z.string().optional().describe("Session ID (uses default if omitted)"),
@@ -713,7 +709,7 @@ if (allow("chatlytics_dispatch")) {
 // `resolveBotFromBearer` (P324) — an operator/admin api_key Bearer would 401.
 const TRANSPORT = parseTransport(process.env.CHATLYTICS_TRANSPORT, (m) => console.error(`[chatlytics-mcp] ${m}`));
 const STREAM_BUFFER_MAX = Number(process.env.CHATLYTICS_STREAM_BUFFER) || DEFAULT_BUFFER_MAX;
-const PLUGIN_VERSION = "3.3.0";
+const PLUGIN_VERSION = "3.3.1";
 // Settle bound for the FIRST poll: how long we wait for the initial stream
 // attempt to answer (hello, 404/426, or auth refusal).
 const STREAM_SETTLE_MS = 10_000;

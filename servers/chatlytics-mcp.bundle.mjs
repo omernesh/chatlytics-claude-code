@@ -25452,7 +25452,7 @@ ${missing}
 --- end ---` : `Read the chat to see where it stops, then send only the missing rest, as a new message without request_id.${ids}`;
   return { isError: true, text: `Only part of the message was delivered${counts}. Don't send the whole message again. ${next}` };
 }
-async function keyedSend({ call, body, requestId, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+async function keyedSend({ call, body, requestId, onUnpaired, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const id = requestId?.trim() || `cc-${randomUUID()}`;
   const started = now();
   try {
@@ -25462,6 +25462,12 @@ async function keyedSend({ call, body, requestId, now = Date.now, sleep = (ms) =
     return { isError: false, text: `${replay}${JSON.stringify(data, null, 2)}
 request_id: ${id}` };
   } catch (err) {
+    if (err.status === 403 && err.data?.error === "bot_unpaired") {
+      if (onUnpaired && await onUnpaired()) return keyedSend({ call, body, requestId: id, now, sleep });
+      const hint = err.data.hint ? ` ${err.data.hint}` : "";
+      return { isError: true, text: `Not sent: this bot may not write to this chat (bot_unpaired).${hint}
+If you try this same message again, pass request_id "${id}".` };
+    }
     if (!outcomeOpen(err)) {
       const next = err.data?.code === "send_outcome_unknown" ? "It may or may not have been delivered. Don't send it again under a new id; check the chat first." : err.data?.code === "idempotency_key_reused" ? "For a new message, leave request_id out." : `If you try this same message again, pass request_id "${id}".`;
       return { isError: true, text: `${err.message}
@@ -25646,7 +25652,7 @@ function clampPollTimeout(value) {
   const n = typeof value === "number" && Number.isFinite(value) ? value : DEFAULT_POLL_TIMEOUT_MS;
   return Math.min(Math.max(MIN_POLL_TIMEOUT_MS, n), MAX_POLL_TIMEOUT_MS);
 }
-var server = new McpServer({ name: "chatlytics", version: "3.3.0" });
+var server = new McpServer({ name: "chatlytics", version: "3.3.1" });
 function looksLikeJid(s) {
   if (typeof s !== "string" || s.length === 0) return false;
   return /@(c\.us|g\.us|lid|newsletter)$/i.test(s);
@@ -25709,24 +25715,28 @@ if (allow("chatlytics_send")) {
       }
       try {
         const chatId = await resolveChatId(to);
+        const isBotDm = AUTH_MODE === "bot_token" && chatId.endsWith("@c.us");
         let grantNote = "";
-        if (AUTH_MODE === "bot_token" && chatId.endsWith("@c.us")) {
+        const grantAccess = async (why) => {
+          const g = await callApi("POST", "/api/v1/bot/me/access-grants", { jid: chatId, scope: "dm", hours: 8 });
+          if (!g?.ok) return false;
+          const until = g.expires_at ? new Date(g.expires_at * 1e3).toISOString() : "~8h";
+          grantNote = `
+
+\u2139\uFE0F ${chatId} ${why} (until ${until}). Auto-expires.`;
+          return true;
+        };
+        if (isBotDm) {
           try {
             const me = await callApi("GET", "/api/v1/bot/me");
             const dm = me?.access_policy?.dm;
-            const alreadyAllowed = dm?.type === "allow_all" || Array.isArray(dm?.entries) && dm.entries.includes(chatId);
-            if (!alreadyAllowed) {
-              const g = await callApi("POST", "/api/v1/bot/me/access-grants", {
-                jid: chatId,
-                scope: "dm",
-                hours: 8
-              });
-              if (g?.ok) {
-                const until = g.expires_at ? new Date(g.expires_at * 1e3).toISOString() : "~8h";
-                grantNote = `
-
-\u2139\uFE0F ${chatId} wasn't in your allow-list \u2014 granted 8h DM access (until ${until}) so their reply reaches you here. Auto-expires.`;
-              }
+            const heard = dm?.type === "allow_all" || Array.isArray(dm?.entries) && dm.entries.includes(chatId);
+            if (!heard) {
+              const own = await callApi("GET", "/api/v1/bot/me/access-grants").catch(() => null);
+              const longer = own?.grants?.some?.(
+                (g) => g.entity_jid === chatId && g.scope === "dm" && (g.expires_at === null || g.expires_at > Date.now() / 1e3 + 8 * 3600)
+              );
+              if (!longer) await grantAccess("wasn't in your allow-list \u2014 granted 8h DM access so their reply reaches you here");
             }
           } catch (e) {
             grantNote = `
@@ -25743,7 +25753,8 @@ if (allow("chatlytics_send")) {
             // Bot tokens: session is server-pinned — omit. Legacy api_key: caller must
             // pass `session` per-call (CHATLYTICS_SESSION removed in v2.7.6).
             session: session || void 0
-          }
+          },
+          onUnpaired: isBotDm ? () => grantAccess("can write to this bot, but the bot couldn't write to them yet \u2014 granted 8h DM access").catch(() => false) : void 0
         });
         return { isError: result.isError, content: [{ type: "text", text: result.text + grantNote }] };
       } catch (e) {
@@ -25876,7 +25887,6 @@ if (allow("chatlytics_login")) {
       try {
         const result = await callApi("GET", "/health");
         const webhookOk = result?.webhook_registered === true;
-        const sessions = Array.isArray(result?.sessions) ? result.sessions.length : typeof result?.sessions === "number" ? result.sessions : "unknown";
         if (!webhookOk) {
           return {
             isError: true,
@@ -25909,9 +25919,11 @@ Session: ${sessionId}`;
             identityLines += `
 Default bot: ${isDefault}`;
             const wa = me.session_status;
+            if (wa?.connected === true) identityLines += `
+WhatsApp: connected`;
             if (wa?.stale === false && ["STOPPED", "FAILED", "PAIRING"].includes(wa.status)) {
               identityLines += `
-\u26A0\uFE0F WhatsApp is not connected (${wa.status}). Open https://app.chatlytics.ai \u2192 Sessions and link the phone again if it says so.`;
+\u26A0\uFE0F WhatsApp is not connected (${wa.status}). Open https://app.chatlytics.ai \u2192 Connections and link the phone again if it says so.`;
             }
           }
           if (pairingsData) {
@@ -25935,7 +25947,7 @@ Paired entities: none`;
           content: [
             {
               type: "text",
-              text: `\u2705 Connected to Chatlytics at ${API_URL} (auth mode: ${AUTH_MODE}). Webhook registered. Sessions: ${sessions}.` + identityLines + (inbox ? `
+              text: `\u2705 Connected to Chatlytics at ${API_URL} (auth mode: ${AUTH_MODE}). Webhook registered.` + identityLines + (inbox ? `
 Inbound: ${inbox.transport} (configured: ${TRANSPORT}) \u2014 ${inbox.detail}` : "")
             }
           ]
@@ -25957,9 +25969,9 @@ Inbound: ${inbox.transport} (configured: ${TRANSPORT}) \u2014 ${inbox.detail}` :
 if (allow("chatlytics_dispatch")) {
   server.tool(
     "chatlytics_dispatch",
-    "Dispatch any Chatlytics channel action by name. Use chatlytics_actions to list the full catalog (~100 actions including createGroup, sendPoll, muteChat, addLabel, setProfilePicture, etc). Use chatlytics_send/read/search for the 6 common operations \u2014 this is for everything else.",
+    "Dispatch any Chatlytics channel action by name. Use chatlytics_actions to list the full catalog (~100 actions, e.g. react, pin, archiveChat, getGroup). With a bot token the server refuses every send here (polls, pictures, files; text goes through chatlytics_send), and changing groups or contacts needs the owner's permission in the bot's settings.",
     {
-      action: external_exports.string().describe("Action name from the Chatlytics catalog (e.g. 'createGroup', 'sendPoll', 'muteChat')"),
+      action: external_exports.string().describe("Action name from the Chatlytics catalog (e.g. 'react', 'pin', 'getGroup')"),
       target: external_exports.string().optional().describe("Chat ID, JID, or contact/group name (action-dependent)"),
       parameters: external_exports.record(external_exports.any()).optional().describe("Action-specific parameters object"),
       session: external_exports.string().optional().describe("Session ID (uses default if omitted)")
@@ -25983,7 +25995,7 @@ if (allow("chatlytics_dispatch")) {
 }
 var TRANSPORT = parseTransport(process.env.CHATLYTICS_TRANSPORT, (m) => console.error(`[chatlytics-mcp] ${m}`));
 var STREAM_BUFFER_MAX = Number(process.env.CHATLYTICS_STREAM_BUFFER) || DEFAULT_BUFFER_MAX;
-var PLUGIN_VERSION = "3.3.0";
+var PLUGIN_VERSION = "3.3.1";
 var STREAM_SETTLE_MS = 1e4;
 var STREAM_FAILING_REPORT_MS = 6e4;
 var inbox = AUTH_MODE === "bot_token" ? new StreamInbox({

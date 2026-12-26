@@ -59,6 +59,7 @@ const picture = message({
   text: `[SECURITY: untrusted]\nlook\n[image] mime=image/png url=http://h/api/v1/bot/media/${encodeURIComponent(`false_${JID}_A1`)}`,
 });
 
+let bot = {}; // what the server knows of this bot: its allow-list, its accesses, whether it may write
 let status = { status: "STOPPED", connected: false, stale: false };
 function rest(req, res) {
   let body = "";
@@ -71,9 +72,16 @@ function rest(req, res) {
     const path = req.url.split("?")[0];
     if (path === "/health") return send(200, { webhook_registered: true }); // asks for no token, like the real one
     if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { error: "unauthorized" });
-    if (path === "/api/v1/bot/me") return send(200, { display_name: "my-bot", bot_token_fp: "a1b2c3d4", session_id: "s1", session_status: status });
+    if (path === "/api/v1/bot/me") return send(200, { display_name: "my-bot", bot_token_fp: "a1b2c3d4", session_id: "s1", session_status: status, access_policy: bot.policy });
     if (path === "/api/v1/directory") return send(200, { contacts: req.url.includes("050-123-4567") ? [{ jid: JID, displayName: "Jane Doe" }] : [] });
-    if (path === "/api/v1/bot/me/access-grants") return send(200, { ok: true });
+    if (path === "/api/v1/bot/me/access-grants") {
+      if (req.method === "GET") return bot.grantsDown ? send(500, {}) : send(200, { grants: bot.grants ?? [] });
+      if (bot.grantRefused) return send(403, { error: "bot_scope_denied" });
+      (bot.granted ??= []).push(JSON.parse(body));
+      return send(200, { ok: true });
+    }
+    if (path === "/api/v1/send") (bot.sends ??= []).push(JSON.parse(body).request_id);
+    if (path === "/api/v1/send" && bot.unpaired && !(bot.granted && !bot.stillUnpaired)) return send(403, { error: "bot_unpaired", hint: "Ask the owner." });
     if (path === "/api/v1/send") return send(200, { ok: true, message_id: "m1", chatId: JSON.parse(body).chatId });
     if (path.startsWith("/api/v1/bot/media/")) {
       if (!path.endsWith("A1")) return send(410, { error: "media_expired" });
@@ -95,6 +103,11 @@ describe("settings", () => {
   it("every variable in .mcp.json has a default", () => {
     const { env } = JSON.parse(readFileSync(join(ROOT, ".mcp.json"), "utf8")).mcpServers.chatlytics;
     for (const [name, value] of Object.entries(env)) assert.match(value, new RegExp(`^\\$\\{${name}:-`));
+  });
+  it("no text suggests a send that the server refuses", () => {
+    for (const file of ["README.md", "docs/TOOLS.md", "skills/chatlytics/SKILL.md", "servers/chatlytics-mcp.js"]) {
+      assert.doesNotMatch(readFileSync(join(ROOT, file), "utf8").replace(/^\s*\/\/.*$/gm, ""), /sendPoll|sendImage|sendFile|muteChat/, file);
+    }
   });
   it("every slash command in the guides is there", () => {
     for (const guide of ["README.md", "QUICKSTART.md"]) {
@@ -141,6 +154,62 @@ describe("tools (built MCP server)", () => {
         assert.doesNotMatch((await call({}, "chatlytics_login")).text, /not connected/);
       }
     } finally { status = before; }
+  });
+  it("login says when the phone is connected, and counts nothing it doesn't know", async () => {
+    const before = status;
+    try {
+      status = { status: "WORKING", connected: true, stale: false };
+      const r = await call({}, "chatlytics_login");
+      assert.match(r.text, /Webhook registered\.\n[^]*\nWhatsApp: connected/);
+      assert.doesNotMatch(r.text, /Sessions/);
+    } finally { status = before; }
+  });
+  // chatlytics-claude-code#17: the allow-list says who reaches the bot, not whom it may write to.
+  const listed = { dm: { type: "allow_list", entries: [JID] } };
+  const write = async (is) => {
+    bot = is;
+    try { return { ...(await call({}, "chatlytics_send", { to: JID, text: "hi" })), bot }; } finally { bot = {}; }
+  };
+  it("somebody on the allow-list whom the bot may not write to gets 8 hours, and the message goes out", async () => {
+    for (const policy of [listed, { dm: { type: "allow_all" } }]) {
+      const r = await write({ policy, unpaired: true });
+      assert.ok(!r.failed, r.text);
+      assert.match(r.text, /"m1"[^]*couldn't write to them yet — granted 8h/);
+      assert.deepEqual(r.bot.granted, [{ jid: JID, scope: "dm", hours: 8 }]);
+      assert.equal(r.bot.sends.length, 2);
+      assert.equal(r.bot.sends[0], r.bot.sends[1]);
+    }
+  });
+  it("somebody on the allow-list whom the bot may write to gets no new access", async () => {
+    const r = await write({ policy: listed });
+    assert.ok(!r.failed, r.text);
+    assert.equal(r.bot.granted, undefined);
+    assert.equal(r.bot.sends.length, 1);
+  });
+  it("when access isn't given or doesn't help, it says why and tries no more", async () => {
+    for (const [is, sends] of [[{ grantRefused: true }, 1], [{ stillUnpaired: true }, 2]]) {
+      const r = await write({ policy: listed, unpaired: true, ...is });
+      assert.ok(r.failed);
+      assert.match(r.text, /^Not sent: this bot may not write to this chat \(bot_unpaired\)\. Ask the owner\./);
+      assert.doesNotMatch(r.text, /rejected the credential/);
+      assert.equal(r.bot.sends.length, sends);
+    }
+  });
+  it("a longer or permanent access is kept, a shorter one is renewed", async () => {
+    const hours = (n) => Math.floor(Date.now() / 1000) + n * 3600;
+    const grant = (expires_at, more = {}) => ({ entity_jid: JID, scope: "dm", expires_at, ...more });
+    for (const [is, renewed] of [
+      [{ grants: [grant(null)] }, false],
+      [{ grants: [grant(hours(100))] }, false],
+      [{ grants: [grant(hours(2))] }, true],
+      [{ grants: [grant(null, { entity_jid: "15550100999@c.us" })] }, true],
+      [{ grants: [grant(null, { scope: "group" })] }, true],
+      [{ grantsDown: true }, true],
+    ]) {
+      const r = await write({ policy: { dm: { type: "allow_list", entries: [] } }, ...is });
+      assert.ok(!r.failed, r.text);
+      assert.equal(r.bot.granted !== undefined, renewed, JSON.stringify(is));
+    }
   });
   it("login names the address that can't be reached", async () => {
     const r = await call({ CHATLYTICS_API_URL: "http://127.0.0.1:1" }, "chatlytics_login");
