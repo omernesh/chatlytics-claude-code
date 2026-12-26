@@ -25434,11 +25434,19 @@ function outcomeOpen(err) {
   return err.status >= 500 && (typeof err.data !== "object" || err.data === null);
 }
 function partlySent(data) {
-  const missing = Array.isArray(data?.remaining_chunks) ? data.remaining_chunks.join("") : "";
+  const parts = Array.isArray(data?.remaining_chunks) ? [...data.remaining_chunks] : [];
+  const part = data?.unconfirmed_chunk;
+  const maybe = part ? parts.shift() : void 0;
+  const missing = parts.join("");
   const counts = data?.chunks_sent && data?.chunks ? ` (${data.chunks_sent} of ${data.chunks} parts)` : "";
   const ids = data?.message_ids?.length ? `
 Delivered message ids: ${data.message_ids.join(", ")}` : "";
-  const next = missing ? `Send only the text between the two lines below, as a new message without request_id.${ids}
+  const next = maybe ? `Part ${part} may have arrived too. Read the chat first. Then send, as a new message without request_id, part ${part} only if it isn't there${missing ? ", followed by the text that was not delivered" : ""}.${ids}
+--- part ${part}, may have arrived ---
+${maybe}
+${missing ? `--- not delivered ---
+${missing}
+` : ""}--- end ---` : missing ? `Send only the text between the two lines below, as a new message without request_id.${ids}
 --- not delivered ---
 ${missing}
 --- end ---` : `Read the chat to see where it stops, then send only the missing rest, as a new message without request_id.${ids}`;

@@ -112,6 +112,19 @@ test("part of a long message failed (207): not sent, and only the missing text i
   assert.equal(r.calls.length, 1);
 });
 
+test("a later part timed out: it is kept apart from the missing text, with the advice to read the chat (#2)", async () => {
+  const answer = (remaining_chunks) => ({
+    ok: false, partial: true, error: "partial_delivery", chunks: 3, chunks_sent: 1, message_ids: ["m1"], unconfirmed_chunk: 2, remaining_chunks,
+  });
+  const r = await run({ post: () => answer(["second part\n\n", "third part"]) });
+  assert.equal(r.isError, true);
+  assert.match(r.text, /Part 2 may have arrived too\. Read the chat first\./);
+  assert.ok(r.text.includes("--- part 2, may have arrived ---\nsecond part\n\n\n--- not delivered ---\nthird part\n--- end ---"));
+  const last = await run({ post: () => answer(["last part"]) });
+  assert.ok(last.text.includes("--- part 2, may have arrived ---\nlast part\n--- end ---"));
+  assert.ok(!last.text.includes("not delivered ---"));
+});
+
 test("a replayed partial send no longer has the missing text: read the chat, never send it all (#2)", async () => {
   const r = await run({
     requestId: "p1",
