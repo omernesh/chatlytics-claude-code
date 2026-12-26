@@ -8,7 +8,7 @@ live-verified end-to-end (real WhatsApp send from Claude Code, 2026-05-16);
 the v2.x line adds bot-token auth, inbound messages, bot self-config, a
 scripted user-scope installer, and a bundled real-time WhatsApp inbox. As of
 v2.7.0 the inbox is a single, session-driven background poll loop (started by
-one `SessionStart` hook) that delivers messages into the conversation in real
+a `SessionStart` hook, and stopped by a `SessionEnd` hook) that delivers messages into the conversation in real
 time — cross-platform (Windows/macOS/Linux), no daemon, no desktop
 notifications. Ready to submit. The submission step requires a web form (PRs
 from non-Anthropic authors are auto-closed by the marketplace repo's CI).
@@ -48,8 +48,8 @@ from non-Anthropic authors are auto-closed by the marketplace repo's CI).
 
 ## Why this should pass automated review
 
-- **One Claude Code hook, auditable and fail-open:**
-  - `SessionStart` (matcher `startup|resume|clear`) — runs the bundled
+- **Two Claude Code hooks, auditable and fail-open:**
+  - `SessionStart` (matcher `startup|resume|clear|compact`) — runs the bundled
     `daemon/wa-listener-autostart.mjs`. It is a pure-Node script that reads a
     singleton lock (`~/.claude/whatsapp-cc/listener.lock`) and emits an
     `additionalContext` instruction telling the session to start the bundled
@@ -60,6 +60,9 @@ from non-Anthropic authors are auto-closed by the marketplace repo's CI).
     user-configured `CHATLYTICS_API_URL` — the same endpoint the existing
     `chatlytics_poll` MCP tool uses. Fail-open: any error exits 0 and never
     blocks session start.
+  - `SessionEnd` — runs the same script, which then only removes this session's
+    lock, so that the next session can listen at once. It starts nothing and
+    uses no network.
   Both scripts are committed, auditable plain-JS in `daemon/`; no eval,
   no arbitrary shell, no telemetry beyond the user's own Chatlytics endpoint.
 - **BYO telemetry** — the MCP server only POSTs to the user's own Chatlytics

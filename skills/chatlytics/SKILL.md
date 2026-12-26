@@ -50,6 +50,7 @@ Use `chatlytics_send` with the recipient's name or phone number:
 - By phone: `chatlytics_send(to: "15550100123", text: "Hello!")`
 - To group: `chatlytics_send(to: "Team Chat", text: "Meeting at 3pm")`
 - Retrying the same message: pass the `request_id` from the earlier result, so it is never sent twice. "Still sending" is not a failure: call again with that id after a few seconds.
+- A partly delivered long message is an error that gives the missing text. Send only that text, as a new message without `request_id`. Never send the whole message again.
 
 The system resolves names to WhatsApp IDs automatically.
 

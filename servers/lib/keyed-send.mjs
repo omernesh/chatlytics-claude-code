@@ -23,6 +23,22 @@ function outcomeOpen(err) {
 }
 
 /**
+ * A long text goes out in parts, and a later part can fail (HTTP 207, #2). The
+ * parts that arrived can't be taken back, so only the missing text may be sent.
+ * The server gives that text once, in the first answer: a replay or a lookup
+ * has only the counts.
+ */
+function partlySent(data) {
+  const missing = Array.isArray(data?.remaining_chunks) ? data.remaining_chunks.join("") : "";
+  const counts = data?.chunks_sent && data?.chunks ? ` (${data.chunks_sent} of ${data.chunks} parts)` : "";
+  const ids = data?.message_ids?.length ? `\nDelivered message ids: ${data.message_ids.join(", ")}` : "";
+  const next = missing
+    ? `Send only the text between the two lines below, as a new message without request_id.${ids}\n--- not delivered ---\n${missing}\n--- end ---`
+    : `Read the chat to see where it stops, then send only the missing rest, as a new message without request_id.${ids}`;
+  return { isError: true, text: `Only part of the message was delivered${counts}. Don't send the whole message again. ${next}` };
+}
+
+/**
  * @param {(method: string, path: string, body?: object, timeoutMs?: number) => Promise<any>} call
  *   rejects with an Error carrying `status` and `data` when the server answered.
  * @returns {Promise<{ isError: boolean, text: string }>}
@@ -32,6 +48,7 @@ export async function keyedSend({ call, body, requestId, now = Date.now, sleep =
   const started = now();
   try {
     const data = await call("POST", "/api/v1/send", { ...body, request_id: id }, SEND_TIMEOUT_MS);
+    if (data?.partial === true) return partlySent(data);
     const replay = data?.idempotent_replay === true ? "Already sent earlier under this request_id, not sent again.\n" : "";
     return { isError: false, text: `${replay}${JSON.stringify(data, null, 2)}\nrequest_id: ${id}` };
   } catch (err) {
@@ -63,7 +80,7 @@ export async function keyedSend({ call, body, requestId, now = Date.now, sleep =
     case "sent":
       return { isError: false, text: `Sent. The answer was slow or got lost, but the server confirms this send.${outcome}\nrequest_id: ${id}` };
     case "partial":
-      return { isError: true, text: `Only part of the message was delivered. Send only the missing part, as a new message.${outcome}` };
+      return partlySent(state.outcome);
     case "in_progress":
       return { isError: false, text: `Still sending, not finished yet. Don't send it under a new id. ${again(id)} in a few seconds to get the result; nothing is sent twice.` };
     case "not_found":

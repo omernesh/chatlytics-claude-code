@@ -1138,6 +1138,54 @@ async function assertLostSendAnswerIsLookedUp() {
   }
 }
 
+// --- #2: HTTP 207 is below 400, so it used to read as sent. ---
+async function assertPartialSendIsNotSuccess() {
+  const captureLog = [];
+  const { server, port } = await makeMockServer({
+    captureLog,
+    sendStatus: 207,
+    sendResponse: {
+      ok: false, partial: true, error: "partial_delivery", chunks: 2, chunks_sent: 1, chunks_remaining: 1,
+      message_id: "msg_1", message_ids: ["msg_1"], remaining_chunks: ["the second half"],
+    },
+  });
+  try {
+    const result = await driveBundle({
+      env: { CHATLYTICS_API_URL: `http://127.0.0.1:${port}`, CHATLYTICS_BOT_TOKEN: "", CHATLYTICS_API_KEY: "k_2" },
+      customToolCall: { name: "chatlytics_send", arguments: { to: "15550100123@c.us", text: "the first half the second half", session: "s" } },
+      postCallWaitMs: 1200,
+    });
+    const posts = captureLog.filter((r) => r.path === "/api/v1/send" && r.method === "POST");
+    if (posts.length !== 1) fail(`partial: expected one POST /send, got ${posts.length}`);
+    const resp = parseToolCallResponse(result.stdout)?.result;
+    const text = resp?.content?.[0]?.text || "";
+    if (resp?.isError !== true || !text.includes("the second half") || text.includes("the first half")) fail(`partial: ${JSON.stringify(resp)}`);
+    ok("#2: a partly delivered send (207) is an error that hands back only the missing text");
+  } finally {
+    server.close();
+  }
+}
+
+// --- #1: unsend goes through chatlytics_dispatch; its arguments are nested once, under params. ---
+async function assertUnsendParamsNestedOnce() {
+  const captureLog = [];
+  const { server, port } = await makeMockServer({ captureLog });
+  const messageId = "true_15550100123@c.us_3EB0AB";
+  try {
+    await driveBundle({
+      env: { CHATLYTICS_API_URL: `http://127.0.0.1:${port}`, CHATLYTICS_BOT_TOKEN: "", CHATLYTICS_API_KEY: "k_1" },
+      customToolCall: { name: "chatlytics_dispatch", arguments: { action: "unsend", parameters: { messageId }, session: "s" } },
+      postCallWaitMs: 1200,
+    });
+    const req = captureLog.find((r) => r.path === "/api/v1/actions" && r.method === "POST");
+    const want = JSON.stringify({ action: "unsend", params: { messageId }, session: "s" });
+    if (req?.body !== want) fail(`unsend: expected ${want}, got ${req?.body}`);
+    ok("#1: unsend through chatlytics_dispatch sends its arguments nested once");
+  } finally {
+    server.close();
+  }
+}
+
 (async () => {
   await liveModeCheck();
   await assertBundlePortableEsm();
@@ -1158,7 +1206,9 @@ async function assertLostSendAnswerIsLookedUp() {
   await assertHistoryRequest();
   await assertHistoryErrors();
   await assertLostSendAnswerIsLookedUp();
-  console.log("[smoke] PASS — 18 bundle-behavior assertions green");
+  await assertPartialSendIsNotSuccess();
+  await assertUnsendParamsNestedOnce();
+  console.log("[smoke] PASS — 20 bundle-behavior assertions green");
   process.exit(0);
 })().catch((e) => {
   fail(`unhandled error: ${e?.stack || e}`);
