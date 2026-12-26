@@ -8,6 +8,18 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- **Group messages that don't call the bot no longer wake the session**
+  (chatlytics#139). The server can send a bot every message of its groups and
+  marks the ones it should only read (`dispatch.reply_expected: false`). They
+  stay on this computer (`~/.claude/whatsapp-cc/group-context.json`) and go
+  along with the next message that does call the bot: the newest 50 per chat,
+  at most 8,000 characters, for up to 7 days. `chatlytics_poll` hands them over
+  in `group_context`. **Install this version before you switch on "Receive
+  every message of its groups" for the bot.** Without that setting nothing
+  changes.
+
 ### Fixed
 
 - **A retry no longer sends the same message twice** (chatlytics#2021). Every

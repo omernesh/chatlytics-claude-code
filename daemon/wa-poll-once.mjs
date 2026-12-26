@@ -18,6 +18,10 @@
  * envelopes are persisted too (last 2000 / 24 h) so a redelivery after a crash
  * is acked without being shown twice.
  *
+ * GROUP MESSAGES THAT DON'T CALL THE BOT (`dispatch.reply_expected: false`) never
+ * end this script: they are kept in group-context.json, acked, and printed as
+ * `context` together with the next message in that chat that does call the bot.
+ *
  * CHATLYTICS_TRANSPORT = auto (default) | stream — both mean the stream. The
  * server has retired long-poll; `longpoll` only prints a warning on stderr.
  * Transient failures back off and retry the stream. A server with no stream
@@ -47,6 +51,7 @@ import {
   runStreamOnce,
 } from '../servers/lib/stream.mjs';
 import { formatEnvelope as formatEnvelopeLine, localPart } from '../servers/lib/format-envelope.mjs';
+import { GroupContext, isContext } from '../servers/lib/group-context.mjs';
 
 const TOKEN = (process.env.CHATLYTICS_BOT_TOKEN && process.env.CHATLYTICS_BOT_TOKEN.trim()) || '';
 const API = ((process.env.CHATLYTICS_API_URL && process.env.CHATLYTICS_API_URL.trim()) || 'https://node.chatlytics.ai')
@@ -54,6 +59,7 @@ const API = ((process.env.CHATLYTICS_API_URL && process.env.CHATLYTICS_API_URL.t
 const DIR = path.join(os.homedir(), '.claude', 'whatsapp-cc');
 const CURSOR_FILE = path.join(DIR, 'poll-cursor.json');
 const LOCK_FILE = path.join(DIR, 'listener.lock');
+const CONTEXT_FILE = path.join(DIR, 'group-context.json');
 // Present while the server has no stream route (see main()).
 const NO_ROUTE_FILE = path.join(DIR, 'no-stream-route.json');
 const NO_ROUTE_REMEMBER_MS = 30 * 60 * 1000;
@@ -192,7 +198,7 @@ function writeStdout(line) {
  * arrives, or `deadline`. Reconnects per the §3.6 contract in between.
  * Returns {kind: 'delivered'|'deadline'|'unavailable'|'auth', ...}.
  */
-async function streamSession(deadline, dedupe, onConnected) {
+async function streamSession(deadline, dedupe, context, onConnected) {
   let attempt = 0;
   let supersededStreak = 0;
   while (Date.now() < deadline) {
@@ -210,19 +216,27 @@ async function streamSession(deadline, dedupe, onConnected) {
     const flush = (conn) => {
       flushTimer = null;
       const batch = pending.splice(0);
-      const fresh = batch.filter((f) => !f.dup);
+      const fresh = batch.filter((f) => !f.dup && !f.contextOnly);
       if (fresh.length === 0) return;
       const last = batch[batch.length - 1];
       flushing = (async () => {
         const lines = [];
-        for (const f of fresh) {
-          try { lines.push(await formatEnvelope(f.envelope)); } catch { /* skip one bad envelope */ }
-          if (f.id) dedupe.add(f.id);
+        const earlier = [];
+        for (const f of batch) {                       // in order: a call gets only what came before it
+          if (f.dup) continue;
+          if (f.contextOnly) context.add(f.envelope, f.id);
+          else {
+            try { lines.push(await formatEnvelope(f.envelope)); } catch { /* skip one bad envelope */ }
+            const kept = context.take(f.envelope, f.id);
+            if (kept) earlier.push(kept);
+            if (f.id) dedupe.add(f.id);
+          }
         }
         cursor = last.cursor;
         saveState(cursor, dedupe);                     // resume point survives a crash
-        await writeStdout(JSON.stringify({ lines, cursor, count: lines.length }));
+        await writeStdout(JSON.stringify({ lines, ...(earlier.length ? { context: earlier } : {}), cursor, count: lines.length }));
         delivered = true;
+        context.save();
         // ACK only after the hand-off line is written.
         let ackTimer = null;
         const acked = new Promise((r) => { ackedWaiter = r; ackTimer = setTimeout(r, ACKED_WAIT_MS); });
@@ -245,14 +259,20 @@ async function streamSession(deadline, dedupe, onConnected) {
         if (delivered || flushing) return;        // closing; anything later is redelivered
         if (typeof frame.cursor !== 'string' || !frame.cursor) return;
         const dup = typeof frame.id === 'string' && dedupe.seen(frame.id);
-        if (dup && pending.length === 0) {
-          // Already shown on an earlier run: ack it, nothing to print.
+        const contextOnly = !dup && isContext(frame.envelope);
+        if ((dup || contextOnly) && pending.length === 0) {
+          // Already shown on an earlier run, or only to be read: nothing to print now.
+          if (contextOnly) {
+            context.add(frame.envelope, frame.id);
+            context.save();                          // before the ack: the server forgets it
+          }
           cursor = frame.cursor;
           conn.ack(frame.cursor);
           saveState(cursor, dedupe);
           return;
         }
-        pending.push({ id: frame.id, cursor: frame.cursor, envelope: frame.envelope, dup });
+        pending.push({ id: frame.id, cursor: frame.cursor, envelope: frame.envelope, dup, contextOnly });
+        if (contextOnly) return;                  // goes with the hand-off already on its way
         if (dup && !firstAt) return;
         if (!firstAt) firstAt = Date.now();
         clearTimeout(flushTimer);
@@ -293,10 +313,11 @@ async function main() {
   const deadline = Date.now() + MAX_MS;
   const dedupe = new DedupeCache();
   dedupe.load(loadState().ids);
+  const context = new GroupContext({ file: CONTEXT_FILE });
   let noRouteError = null;
   const onConnected = () => { noRouteError = null; forgetNoRoute(); };
   while (Date.now() < deadline) {
-    const r = await streamSession(deadline, dedupe, onConnected);
+    const r = await streamSession(deadline, dedupe, context, onConnected);
     if (r.kind === 'delivered') return null; // already printed
     if (r.kind === 'deadline') break;
     if (r.kind === 'auth') {
