@@ -249,9 +249,10 @@ async function streamSession(deadline, dedupe, context, onConnected) {
             if (f.id) dedupe.add(f.id);
           }
         }
+        // Before saveState: this can look up names, and a stop in that time must not count the message as shown.
+        await noteRecent(RECENT_FILE, called, resolveName);
         cursor = last.cursor;
         saveState(cursor, dedupe);                     // resume point survives a crash
-        await noteRecent(RECENT_FILE, called, resolveName);
         await writeStdout(JSON.stringify({ lines, ...(media.length ? { media } : {}), ...(earlier.length ? { context: earlier } : {}), cursor, count: lines.length }));
         delivered = true;
         context.save();
