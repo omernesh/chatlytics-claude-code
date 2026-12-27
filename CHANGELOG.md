@@ -8,6 +8,8 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
 
 ## [Unreleased]
 
+## [3.3.2] — 2026-12-27
+
 ### Fixed
 
 - **A late answer to a message you wrote on your own phone no longer leaves from the bot's number.** `chatlytics_send` and
