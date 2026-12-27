@@ -10,7 +10,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1012,8 +1012,9 @@ describe("inbox daemon (wa-poll-once.bundle.mjs) over the stream", { skip: !exis
       try {
         const first = await runDaemon(fake, home);
         const j = JSON.parse(first.out);
-        assert.deepEqual(Object.keys(j).sort(), ["count", "cursor", "error", "lines"]);
-        assert.equal(j.error, `the server has no stream route (HTTP ${status}), so no messages can be received`);
+        assert.deepEqual(Object.keys(j).sort(), ["count", "cursor", "error", "lines", "retrying"]);
+        assert.match(j.error, new RegExp(`^The server has no stream route \\(HTTP ${status}\\), so no messages can be received`));
+        assert.equal(j.retrying, true);
         assert.equal(fake.state.upgrades.length, 1);
 
         const again = await runDaemon(fake, home, [], {}, 3000);
@@ -1025,8 +1026,85 @@ describe("inbox daemon (wa-poll-once.bundle.mjs) over the stream", { skip: !exis
         fake.enqueue({ text: "back", sender_name: "Dana" });
         const after = await runDaemon(fake, home);
         assert.deepEqual(JSON.parse(after.out).lines, ['whatsapp message from Dana: "back"']);
-        assert.ok(!existsSync(join(home, ".claude", "whatsapp-cc", "no-stream-route.json")));
+        assert.ok(!existsSync(join(home, ".claude", "whatsapp-cc", "trouble.json")));
         assertNoLongPoll(fake);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+        await fake.close();
+      }
+    });
+  }
+
+  const FAST = { CHATLYTICS_TEST_REPORT_AFTER_MS: "300" };
+  const trouble = (home) => join(home, ".claude", "whatsapp-cc", "trouble.json");
+  test("no connection is told once, then it retries in silence, and forgets it when the connection is back", async () => {
+    let answer = { status: 503 };
+    const fake = await startFakeStreamServer({ refuse: () => answer });
+    const home = mkdtempSync(join(tmpdir(), "cc3-daemon-"));
+    try {
+      const j = JSON.parse((await runDaemon(fake, home, [], FAST)).out);
+      assert.match(j.error, /doesn't accept the connection for messages right now \(upgrade refused HTTP 503\)/);
+      assert.equal(j.retrying, true);
+      assert.equal((await runDaemon(fake, home, [], FAST, 2500)).out, "", "known: not told again");
+      answer = null;
+      fake.enqueue({ text: "back", sender_name: "Dana" });
+      assert.equal(JSON.parse((await runDaemon(fake, home, [], FAST)).out).count, 1);
+      assert.ok(!existsSync(trouble(home)));
+      answer = { status: 409 };
+      assert.match(JSON.parse((await runDaemon(fake, home, [], FAST)).out).error, /^Another program or computer now receives/);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      await fake.close();
+    }
+  });
+
+  test("a server that can't be reached and a wrong address say what to check", async () => {
+    const home = mkdtempSync(join(tmpdir(), "cc3-daemon-"));
+    try {
+      const down = JSON.parse((await runDaemon({ url: "http://127.0.0.1:1" }, home, [], FAST)).out);
+      assert.match(down.error, /^No WhatsApp messages arrive[^]*Could not reach http:\/\/127\.0\.0\.1:1: [^]*ECONNREFUSED[^]*keeps trying/);
+      assert.equal(down.retrying, true);
+      const wrong = JSON.parse((await runDaemon({ url: "https://not an address" }, home)).out);
+      assert.match(wrong.error, /isn't a web address[^]*has stopped/);
+      assert.equal(wrong.retrying, undefined);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("when another program takes the bot, it is told once and doesn't take it back at once", async () => {
+    const fake = await startFakeStreamServer({ onReady: (conn) => conn.ws.close(4409, "superseded") });
+    const home = mkdtempSync(join(tmpdir(), "cc3-daemon-"));
+    try {
+      const j = JSON.parse((await runDaemon(fake, home)).out);
+      assert.match(j.error, /^Another program or computer now receives/);
+      assert.equal(j.retrying, true);
+      assert.equal((await runDaemon(fake, home, [], {}, 2000)).out, "");
+      assert.equal(fake.state.upgrades.length, 1, "the relaunch waits before it connects");
+      const t = JSON.parse(readFileSync(trouble(home), "utf8"));
+      writeFileSync(trouble(home), JSON.stringify({ ...t, until: 0 }));
+      assert.equal((await runDaemon(fake, home, [], {}, 2000)).out, "", "taken again: known already");
+      assert.equal(fake.state.upgrades.length, 2);
+      assert.equal(JSON.parse(readFileSync(trouble(home), "utf8")).streak, 2);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      await fake.close();
+    }
+  });
+
+  for (const [code, says] of [["bot_paused", /This bot is paused[^]*Resume the bot/], ["bot_revoked", /removed, or its token was revoked/]]) {
+    test(`${code}: the listener and chatlytics_poll say that, not that the token is wrong`, async () => {
+      const fake = await startFakeStreamServer({
+        refuse: () => ({ status: 403 }),
+        http: (req, res) => { res.writeHead(403, { "content-type": "application/json" }); res.end(JSON.stringify({ error: code })); return true; },
+      });
+      const home = mkdtempSync(join(tmpdir(), "cc3-daemon-"));
+      try {
+        const j = JSON.parse((await runDaemon(fake, home)).out);
+        assert.match(j.error, says);
+        assert.doesNotMatch(j.error, /rejected|Verify/);
+        assert.match(j.error, /has stopped/);
+        assert.equal(j.retrying, undefined);
       } finally {
         rmSync(home, { recursive: true, force: true });
         await fake.close();

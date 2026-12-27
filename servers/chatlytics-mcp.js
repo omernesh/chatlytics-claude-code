@@ -5,6 +5,7 @@ import { parseTransport } from "./lib/stream.mjs";
 import { StreamInbox, DEFAULT_BUFFER_MAX } from "./lib/inbox.mjs";
 import { keyedSend } from "./lib/keyed-send.mjs";
 import { apiUrl, envValue } from "./lib/env.mjs";
+import { SETTINGS_FILE, explainNoAnswer, explainStatus } from "./lib/explain.mjs";
 import { cleanAgents } from "./lib/rendezvous.mjs";
 
 // v4.0 MCP-SCOPED-01 (Phase 334) — env-var resolution
@@ -33,7 +34,7 @@ const NO_TOKEN_PROMPT = [
   "  • Web UI — sign in at https://app.chatlytics.ai → Bots → Create Bot, then copy the token (shown only once).",
   "  • CLI — `chatlytics bots create --session <your-session-id> --name <bot-name>` (needs an admin API key).",
   "",
-  "Then add it to the `env` block of your `.claude/settings.json` as `CHATLYTICS_BOT_TOKEN` and restart Claude Code.",
+  "Then add it to the `env` block of your `~/.claude/settings.json` as `CHATLYTICS_BOT_TOKEN` and restart Claude Code.",
   "You can re-check anytime with the `chatlytics_login` tool.",
 ].join("\n");
 
@@ -63,8 +64,14 @@ async function callApi(method, path, body, timeoutMs = 30_000) {
   const opts = { method, headers, signal: AbortSignal.timeout(timeoutMs) };
   if (body) opts.body = JSON.stringify(body);
 
-  const res = await fetch(url, opts);
-  const text = await res.text();
+  let res, text;
+  try {
+    res = await fetch(url, opts);
+    text = await res.text();
+  } catch (e) {
+    // No `status`: for keyedSend() it stays open whether a message went out.
+    throw Object.assign(new Error(explainNoAnswer(e, API_URL)), { cause: e });
+  }
   let data;
   try {
     data = JSON.parse(text);
@@ -72,22 +79,8 @@ async function callApi(method, path, body, timeoutMs = 30_000) {
     data = text;
   }
   if (!res.ok) {
-    // CC-P8 + v4.0 MCP-SCOPED-01: distinct, actionable error for auth failures
-    // so the LLM can relay the fix path. References BOTH env-var names; do not
-    // interpolate token values into the message (INV-02).
-    if (res.status === 401 || res.status === 403) {
-      const rawBody = typeof data === "string" ? data : JSON.stringify(data);
-      throw apiError(
-        res.status,
-        data,
-        `Chatlytics API rejected the credential (HTTP ${res.status}). ` +
-          `Verify CHATLYTICS_BOT_TOKEN (preferred, v4.0+) or CHATLYTICS_API_KEY ` +
-          `(legacy v3.37) in your .claude/settings.json matches the value from ` +
-          `https://app.chatlytics.ai. Run 'chatlytics_health' or 'chatlytics_login' to retest. ` +
-          `Raw response: ${rawBody.slice(0, 300)}`
-      );
-    }
-    throw apiError(res.status, data, `HTTP ${res.status}: ${typeof data === "string" ? data : JSON.stringify(data)}`);
+    // INV-02: never the token itself in a message.
+    throw apiError(res.status, data, explainStatus(res.status, data, { url: API_URL, kind: BOT_TOKEN ? "CHATLYTICS_BOT_TOKEN" : "CHATLYTICS_API_KEY" }));
   }
   return data;
 }
@@ -147,7 +140,7 @@ async function fetchBotIdentity() {
       console.error(
         `[chatlytics-mcp] /bot/me returned ${res.status} — your CHATLYTICS_BOT_TOKEN ` +
           `appears invalid or revoked. Rotate at https://app.chatlytics.ai → ` +
-          `Bots → rotate-token, then update .claude/settings.json and restart Claude Code.`
+          `Bots → rotate-token, then update ~/.claude/settings.json and restart Claude Code.`
       );
       return null;
     }
@@ -217,7 +210,7 @@ function clampPollTimeout(value) {
   return Math.min(Math.max(MIN_POLL_TIMEOUT_MS, n), MAX_POLL_TIMEOUT_MS);
 }
 
-const server = new McpServer({ name: "chatlytics", version: "3.4.0" });
+const server = new McpServer({ name: "chatlytics", version: "3.5.0" });
 
 // Detect WhatsApp JID-shaped strings. WAHA uses 4 suffix families:
 //   <phone>@c.us           — 1:1 contacts
@@ -601,6 +594,7 @@ if (allow("chatlytics_login")) {
             // An old check, or a muted connection, doesn't say that the phone is off.
             const wa = me.session_status;
             if (wa?.connected === true) identityLines += `\nWhatsApp: connected`;
+            if (wa === null) identityLines += `\nWhatsApp: Chatlytics can't say right now whether the phone is connected. See https://app.chatlytics.ai → Connections.`;
             if (wa?.stale === false && ["STOPPED", "FAILED", "PAIRING"].includes(wa.status)) {
               identityLines +=
                 `\n⚠️ WhatsApp is not connected (${wa.status}). ` +
@@ -644,13 +638,12 @@ if (allow("chatlytics_login")) {
           ],
         };
       } catch (e) {
-        // callApi already formats 401/403 with the friendly auth-error message.
         return {
           isError: true,
           content: [
             {
               type: "text",
-              text: e.status ? `❌ ${e.message}` : `❌ Could not reach ${API_URL}: ${e.message}${e.cause?.code ? ` (${e.cause.code})` : ""}`,
+              text: `❌ ${e.message}`,
             },
           ],
         };
@@ -717,7 +710,7 @@ if (allow("chatlytics_dispatch")) {
 // `resolveBotFromBearer` (P324) — an operator/admin api_key Bearer would 401.
 const TRANSPORT = parseTransport(process.env.CHATLYTICS_TRANSPORT, (m) => console.error(`[chatlytics-mcp] ${m}`));
 const STREAM_BUFFER_MAX = Number(process.env.CHATLYTICS_STREAM_BUFFER) || DEFAULT_BUFFER_MAX;
-const PLUGIN_VERSION = "3.4.0";
+const PLUGIN_VERSION = "3.5.0";
 // Settle bound for the FIRST poll: how long we wait for the initial stream
 // attempt to answer (hello, 404/426, or auth refusal).
 const STREAM_SETTLE_MS = 10_000;
@@ -745,7 +738,7 @@ function inboundStatus() {
 
 const POLL_AUTH_ERROR = (status) =>
   `Chatlytics rejected the bot token (HTTP ${status}). ` +
-  `Verify CHATLYTICS_BOT_TOKEN in .claude/settings.json matches the ` +
+  `Verify CHATLYTICS_BOT_TOKEN in ${SETTINGS_FILE} matches the ` +
   `value from https://app.chatlytics.ai → Bots. If you rotated recently, ` +
   `the old token's 24h grace window may have expired.`;
 
@@ -755,8 +748,11 @@ async function streamPollOnce({ cursor, timeout_ms }) {
   const tms = clampPollTimeout(timeout_ms);
   inbox.touch(cursor);
   if (!inbox.settled) await inbox.whenSettled(Math.min(tms, STREAM_SETTLE_MS));
-  const stoppedResult = () => {
+  const stoppedResult = async () => {
     if (inbox.authRejected) {
+      // The stream only says "no". This says why: a paused bot, for example, has the right token.
+      const why = await callApi("GET", "/api/v1/bot/me", undefined, 10_000).then(() => null, (e) => e);
+      if (why?.status === 403) return { isError: true, content: [{ type: "text", text: `chatlytics_poll: ${why.message}` }] };
       const m = /HTTP (\d{3})|closed (\d{4})/.exec(inbox.lastError || "");
       const code = m ? m[1] || (m[2] === "4403" ? "403" : "401") : "401";
       return { isError: true, content: [{ type: "text", text: POLL_AUTH_ERROR(code) }] };
@@ -815,7 +811,7 @@ if (allow("chatlytics_poll")) {
                 `inbound is bot-scoped (P335). The legacy CHATLYTICS_API_KEY operator ` +
                 `bearer cannot drive this endpoint. Provision a bot token at ` +
                 `https://app.chatlytics.ai → Bots, then add CHATLYTICS_BOT_TOKEN to your ` +
-                `.claude/settings.json env block and restart Claude Code.`,
+                `~/.claude/settings.json env block and restart Claude Code.`,
             },
           ],
         };
@@ -879,7 +875,7 @@ if (allow("chatlytics_configure")) {
                 `self-config is bot-scoped (PATCH /api/v1/bot/me). The legacy ` +
                 `CHATLYTICS_API_KEY operator bearer cannot drive this endpoint. ` +
                 `Provision a bot token at https://app.chatlytics.ai → Bots, then add ` +
-                `CHATLYTICS_BOT_TOKEN to your .claude/settings.json env block and ` +
+                `CHATLYTICS_BOT_TOKEN to your ~/.claude/settings.json env block and ` +
                 `restart Claude Code.`,
             },
           ],
@@ -982,7 +978,7 @@ if (allow("chatlytics_daily_summary_history")) {
                 `summary history is bot-scoped. The legacy CHATLYTICS_API_KEY operator ` +
                 `bearer cannot read it. Provision a bot token at ` +
                 `https://app.chatlytics.ai → Bots, then add CHATLYTICS_BOT_TOKEN to your ` +
-                `.claude/settings.json env block and restart Claude Code.`,
+                `~/.claude/settings.json env block and restart Claude Code.`,
             },
           ],
         };

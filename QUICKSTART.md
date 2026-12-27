@@ -126,7 +126,7 @@ To reply:
 ```
 
 Only one Claude Code session listens at a time (single-consumer guard). If you
-have two sessions open, close the second one to hand the listener back.
+have two sessions open, the first one listens. When you close it, start a new session or use `/clear`, and that one listens.
 
 ---
 
@@ -135,7 +135,8 @@ have two sessions open, close the second one to hand the listener back.
 | Symptom | Fix |
 |---------|-----|
 | `❌ HTTP 401` | Token wrong or rotated — update `CHATLYTICS_BOT_TOKEN` in settings and restart |
-| `❌ HTTP 403` | Token valid but action blocked — check the bot's permission scope in the Chatlytics dashboard |
+| `❌ HTTP 403` | The token is right, but the bot is paused or was removed, the subscription doesn't cover it, or the bot may not do this. The text says which |
+| Asked for permission after every message | See [WhatsApp inbox](./README.md#whatsapp-inbox) in the README |
 | Messages not showing | Verify `CHATLYTICS_BOT_TOKEN` is set; restart the session and type anything; check `/list-allowlist` |
 | Request times out | `CHATLYTICS_API_URL` is pointing somewhere wrong — reset it to `https://node.chatlytics.ai` |
 | Tools not found | Restart Claude Code after install |

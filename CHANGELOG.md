@@ -8,6 +8,29 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
 
 ## [Unreleased]
 
+## [3.5.0] — date not set yet
+
+For people who start with the plugin, and for the moment when something goes wrong. Nothing to change after the update.
+
+### Fixed
+
+- **A paused bot looked like a wrong token.** The same for a removed bot, a subscription that doesn't cover sending, and
+  anything the bot may not do. The tools and the listener now say what it is and where to change it. Only `HTTP 401` still
+  sends you to the token.
+- **The listener said nothing when it couldn't receive.** With no connection for two minutes, or when another program or
+  computer takes the bot's messages, Claude now tells you once. The listener keeps trying.
+- **"fetch failed" was all you saw without a connection.** The text now names the address and what to check.
+- **A wrong `CHATLYTICS_API_URL` filled the answer with a web page.** The text now says that the address isn't Chatlytics.
+  An address without `https://` works.
+- **A token pasted with quotes around it was refused.**
+- **`chatlytics_login` left out the phone when Chatlytics couldn't tell whether it is connected.** Now it says so.
+- **Several texts named the wrong settings file.** It is `~/.claude/settings.json`.
+
+### Docs
+
+- How to go back to an older version.
+- Manual mode: one more line, so that Claude may open received files without asking.
+
 ## [3.4.0] — date not set yet
 
 ### Added

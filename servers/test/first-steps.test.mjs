@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
@@ -72,6 +73,7 @@ function rest(req, res) {
     const path = req.url.split("?")[0];
     if (path === "/health") return send(200, { webhook_registered: true }); // asks for no token, like the real one
     if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { error: "unauthorized" });
+    if (bot.refused) return send(403, { error: bot.refused, reason: "why" });
     if (path === "/api/v1/bot/me") return send(200, { display_name: "my-bot", bot_token_fp: "a1b2c3d4", session_id: "s1", session_status: status, access_policy: bot.policy });
     if (path === "/api/v1/directory") return send(200, { contacts: req.url.includes("050-123-4567") ? [{ jid: JID, displayName: "Jane Doe" }] : [] });
     if (path === "/api/v1/bot/me/access-grants") {
@@ -99,6 +101,11 @@ describe("settings", () => {
     assert.equal(apiUrl(env), "https://node.chatlytics.ai");
     assert.equal(envValue("CHATLYTICS_BOT_TOKEN", env), "sk_bot_x");
     assert.equal(apiUrl({ CHATLYTICS_API_URL: "http://h:1/" }), "http://h:1");
+  });
+  it("quotes that came with a copy, and an address without https://, still work", () => {
+    assert.equal(envValue("T", { T: ' "sk_bot_x" ' }), "sk_bot_x");
+    assert.equal(apiUrl({ CHATLYTICS_API_URL: "node.chatlytics.ai/" }), "https://node.chatlytics.ai");
+    assert.equal(apiUrl({ CHATLYTICS_API_URL: "localhost:8050" }), "http://localhost:8050");
   });
   it("every variable in .mcp.json has a default", () => {
     const { env } = JSON.parse(readFileSync(join(ROOT, ".mcp.json"), "utf8")).mcpServers.chatlytics;
@@ -221,6 +228,46 @@ describe("tools (built MCP server)", () => {
       const r = await write({ policy: { dm: { type: "allow_list", entries: [] } }, ...is });
       assert.ok(!r.failed, r.text);
       assert.equal(r.bot.granted !== undefined, renewed, JSON.stringify(is));
+    }
+  });
+  it("a 403 says what is wrong, and doesn't blame the token", async () => {
+    for (const [refused, says] of [["bot_paused", /This bot is paused[^]*Resume/], ["bot_revoked", /removed, or its token was revoked/],
+      ["subscription_invalid", /subscription[^]*Plan & billing/], ["bot_scope_denied", /doesn't allow this[^]*"why"/]]) {
+      bot = { refused };
+      try {
+        for (const [tool, args] of [["chatlytics_login", {}], ["chatlytics_send", { to: JID, text: "hi" }]]) {
+          const r = await call({}, tool, args);
+          assert.ok(r.failed);
+          assert.match(r.text, says, tool);
+          assert.doesNotMatch(r.text, /rejected the credential|Verify/);
+        }
+      } finally { bot = {}; }
+    }
+  });
+  it("login says so when nobody knows whether the phone is connected", async () => {
+    const before = status;
+    try {
+      status = null;
+      assert.match((await call({}, "chatlytics_login")).text, /can't say right now whether the phone is connected/);
+    } finally { status = before; }
+  });
+  it("an address that isn't Chatlytics is named, without the web page", async () => {
+    const site = createServer((_q, s) => { s.writeHead(404, { "content-type": "text/html" }); s.end("<!DOCTYPE html><title>Shop</title>"); });
+    await new Promise((r) => site.listen(0, "127.0.0.1", r));
+    try {
+      const url = `http://127.0.0.1:${site.address().port}`;
+      const r = await call({ CHATLYTICS_API_URL: url }, "chatlytics_login");
+      assert.ok(r.text.includes(`${url} answered with a web page`), r.text);
+      assert.doesNotMatch(r.text, /<title>/);
+    } finally { site.close(); }
+  });
+  it("a send without a connection says more than 'fetch failed'", async () => {
+    const r = await call({ CHATLYTICS_API_URL: "http://127.0.0.1:1" }, "chatlytics_read", { chatId: JID });
+    assert.match(r.text, /Could not reach http:\/\/127\.0\.0\.1:1: bad port\. Check/);
+  });
+  it("every text names the settings file the guide names", () => {
+    for (const file of ["servers/chatlytics-mcp.js", "servers/lib/explain.mjs", "daemon/wa-poll-once.mjs"]) {
+      assert.doesNotMatch(readFileSync(join(ROOT, file), "utf8"), /(?<!~\/)\.claude\/settings\.json/, file);
     }
   });
   it("login names the address that can't be reached", async () => {
