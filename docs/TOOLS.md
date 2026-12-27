@@ -44,7 +44,10 @@ chatlytics_send(to, text, session?, request_id?)
   errors (the ambiguous case lists up to 10 candidates with their JIDs).
 - All auth modes send through the gated `POST /api/v1/send` route (unified in
   v2.1.1/P6). For bot tokens the server pins the session to the bot's own, so
-  `session` is optional. Legacy api_key callers **must** provide a session via
+  `session` is optional, with one exception: when you answer a message with
+  `trigger_source: "from_me"` (your owner wrote it on their own phone), pass that
+  message's `session_id`. Without it, a late answer leaves from the bot's number.
+  Legacy api_key callers **must** provide a session via
   the per-call `session` parameter — `/api/v1/send` requires one and returns an
   actionable 400 if it's missing. (`CHATLYTICS_SESSION` was removed in v2.7.6.)
 - `request_id` — every send carries one, and the server sends each id at most
