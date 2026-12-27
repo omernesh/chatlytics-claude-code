@@ -14,9 +14,9 @@ For people who start with the plugin, and for the moment when something goes wro
 
 ### Fixed
 
-- **A paused bot looked like a wrong token.** The same for a removed bot, a subscription that doesn't cover sending, and
-  anything the bot may not do. The tools and the listener now say what it is and where to change it. Only `HTTP 401` still
-  sends you to the token.
+- **A paused bot looked like a wrong token.** The same for a removed bot and anything the bot may not do. The tools and the
+  listener now say what it is and where to change it. The tools also say when the subscription doesn't cover it; the
+  listener doesn't notice that, because its connection stays open. Only `HTTP 401` still sends you to the token.
 - **The listener said nothing when it couldn't receive.** With no connection for two minutes, or when another program or
   computer takes the bot's messages, Claude now tells you once. The listener keeps trying.
 - **"fetch failed" was all you saw without a connection.** The text now names the address and what to check.
@@ -25,6 +25,8 @@ For people who start with the plugin, and for the moment when something goes wro
 - **A token pasted with quotes around it was refused.**
 - **`chatlytics_login` left out the phone when Chatlytics couldn't tell whether it is connected.** Now it says so.
 - **Several texts named the wrong settings file.** It is `~/.claude/settings.json`.
+
+- The page with your WhatsApp numbers is called "WhatsApp numbers" in the texts, its new name on the website.
 
 ### Docs
 

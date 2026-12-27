@@ -375,7 +375,7 @@ Did you use the npm or scripted install? Then run `claude mcp remove -s user cha
 | "no stream route (HTTP 404/426)" | The server at `CHATLYTICS_API_URL` does not offer the bot stream, so nothing can be received | Check `CHATLYTICS_API_URL` (default `https://node.chatlytics.ai`). The plugin retries by itself. |
 | Warning about `CHATLYTICS_TRANSPORT=longpoll` | The server retired long-poll | Remove the setting. Messages still arrive over the bot stream. |
 | Tools missing after install | Mid-session install | Restart the Claude Code session |
-| `webhook_registered` not true | WhatsApp session disconnected | Open app.chatlytics.ai → Connections and re-scan the QR code |
+| `webhook_registered` not true | WhatsApp session disconnected | Open app.chatlytics.ai → WhatsApp numbers and re-scan the QR code |
 
 Full failure matrix: [docs/TROUBLESHOOTING.md](./docs/TROUBLESHOOTING.md).
 

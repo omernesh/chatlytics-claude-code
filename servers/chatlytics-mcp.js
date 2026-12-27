@@ -594,11 +594,11 @@ if (allow("chatlytics_login")) {
             // An old check, or a muted connection, doesn't say that the phone is off.
             const wa = me.session_status;
             if (wa?.connected === true) identityLines += `\nWhatsApp: connected`;
-            if (wa === null) identityLines += `\nWhatsApp: Chatlytics can't say right now whether the phone is connected. See https://app.chatlytics.ai → Connections.`;
+            if (wa === null) identityLines += `\nWhatsApp: Chatlytics can't say right now whether the phone is connected. See https://app.chatlytics.ai → WhatsApp numbers.`;
             if (wa?.stale === false && ["STOPPED", "FAILED", "PAIRING"].includes(wa.status)) {
               identityLines +=
                 `\n⚠️ WhatsApp is not connected (${wa.status}). ` +
-                `Open https://app.chatlytics.ai → Connections and link the phone again if it says so.`;
+                `Open https://app.chatlytics.ai → WhatsApp numbers and link the phone again if it says so.`;
             }
           }
 

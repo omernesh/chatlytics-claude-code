@@ -25563,9 +25563,9 @@ function apiUrl(env = process.env) {
 var SETTINGS_FILE = "~/.claude/settings.json";
 var APP = "https://app.chatlytics.ai";
 var BY_CODE = {
-  bot_paused: `This bot is paused, so it neither sends nor receives. The token is right. Resume the bot at ${APP} \u2192 Bots, then try again.`,
-  bot_revoked: `This bot was removed, or its token was revoked. Create a bot at ${APP} \u2192 Bots, or rotate this one's token there. Put the new token in ${SETTINGS_FILE} and restart Claude Code.`,
-  subscription_invalid: `Nothing can be sent, because the Chatlytics subscription doesn't cover it right now. The token is right. The account's owner can see why at ${APP} \u2192 Plan & billing.`
+  bot_paused: `This bot is paused, so it neither sends nor receives. The token is right. Resume the bot at ${APP} \u2192 Bots, then try again. If that is refused, see ${APP} \u2192 Plan & billing.`,
+  bot_revoked: `This bot was removed. That can't be undone. Create a new bot at ${APP} \u2192 Bots, put its token in ${SETTINGS_FILE} and restart Claude Code.`,
+  subscription_invalid: `Nothing can be sent or received, because the Chatlytics subscription doesn't cover it right now. The token is right. The account's owner can see why at ${APP} \u2192 Plan & billing.`
 };
 var raw = (data) => typeof data === "string" ? data : JSON.stringify(data);
 var isPage = (data) => typeof data === "string" && /^\s*<(!doctype|html|\?xml)/i.test(data);
@@ -25998,10 +25998,10 @@ Default bot: ${isDefault}`;
             if (wa?.connected === true) identityLines += `
 WhatsApp: connected`;
             if (wa === null) identityLines += `
-WhatsApp: Chatlytics can't say right now whether the phone is connected. See https://app.chatlytics.ai \u2192 Connections.`;
+WhatsApp: Chatlytics can't say right now whether the phone is connected. See https://app.chatlytics.ai \u2192 WhatsApp numbers.`;
             if (wa?.stale === false && ["STOPPED", "FAILED", "PAIRING"].includes(wa.status)) {
               identityLines += `
-\u26A0\uFE0F WhatsApp is not connected (${wa.status}). Open https://app.chatlytics.ai \u2192 Connections and link the phone again if it says so.`;
+\u26A0\uFE0F WhatsApp is not connected (${wa.status}). Open https://app.chatlytics.ai \u2192 WhatsApp numbers and link the phone again if it says so.`;
             }
           }
           if (pairingsData) {

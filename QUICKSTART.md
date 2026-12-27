@@ -8,7 +8,7 @@ Goal: send your first WhatsApp message from Claude Code and receive replies in r
 
 - **Claude Code installed** — see https://docs.claude.com/en/docs/claude-code
 - **A Chatlytics account** with a linked WhatsApp session. Sign in at
-  [app.chatlytics.ai](https://app.chatlytics.ai). Under **Connections**, the session
+  [app.chatlytics.ai](https://app.chatlytics.ai). Under **WhatsApp numbers**, the session
   should show `WORKING`. If not, scan the QR code from WhatsApp on your phone
   (Settings → Linked Devices).
 
@@ -140,7 +140,7 @@ have two sessions open, the first one listens. When you close it, start a new se
 | Messages not showing | Verify `CHATLYTICS_BOT_TOKEN` is set; restart the session and type anything; check `/list-allowlist` |
 | Request times out | `CHATLYTICS_API_URL` is pointing somewhere wrong — reset it to `https://node.chatlytics.ai` |
 | Tools not found | Restart Claude Code after install |
-| `webhook_registered` not true | Session disconnected — re-scan QR at app.chatlytics.ai → Connections |
+| `webhook_registered` not true | Session disconnected — re-scan QR at app.chatlytics.ai → WhatsApp numbers |
 
 ---
 

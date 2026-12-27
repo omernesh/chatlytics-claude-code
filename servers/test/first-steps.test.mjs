@@ -116,9 +116,9 @@ describe("settings", () => {
       assert.doesNotMatch(readFileSync(join(ROOT, file), "utf8").replace(/^\s*\/\/.*$/gm, ""), /sendPoll|sendImage|sendFile|muteChat/, file);
     }
   });
-  it("the guides call the page Connections", () => {
+  it("the guides call the page WhatsApp numbers", () => {
     for (const file of ["README.md", "QUICKSTART.md", "docs/TOOLS.md", "docs/TROUBLESHOOTING.md"]) {
-      assert.doesNotMatch(readFileSync(join(ROOT, file), "utf8"), /→ Sessions|\*\*Sessions\*\*|Sessions: /, file);
+      assert.doesNotMatch(readFileSync(join(ROOT, file), "utf8"), /→ (?:Sessions|Connections)|\*\*Connections\*\*|\*\*Sessions\*\*|Sessions: /, file);
     }
   });
   it("every slash command in the guides is there", () => {
@@ -231,7 +231,7 @@ describe("tools (built MCP server)", () => {
     }
   });
   it("a 403 says what is wrong, and doesn't blame the token", async () => {
-    for (const [refused, says] of [["bot_paused", /This bot is paused[^]*Resume/], ["bot_revoked", /removed, or its token was revoked/],
+    for (const [refused, says] of [["bot_paused", /This bot is paused[^]*Resume/], ["bot_revoked", /This bot was removed[^]*Create a new bot(?![^]*[Rr]otate)/],
       ["subscription_invalid", /subscription[^]*Plan & billing/], ["bot_scope_denied", /doesn't allow this[^]*"why"/]]) {
       bot = { refused };
       try {

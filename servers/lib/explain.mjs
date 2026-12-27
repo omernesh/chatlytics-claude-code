@@ -7,9 +7,9 @@ export const SETTINGS_FILE = "~/.claude/settings.json";
 const APP = "https://app.chatlytics.ai";
 
 const BY_CODE = {
-  bot_paused: `This bot is paused, so it neither sends nor receives. The token is right. Resume the bot at ${APP} → Bots, then try again.`,
-  bot_revoked: `This bot was removed, or its token was revoked. Create a bot at ${APP} → Bots, or rotate this one's token there. Put the new token in ${SETTINGS_FILE} and restart Claude Code.`,
-  subscription_invalid: `Nothing can be sent, because the Chatlytics subscription doesn't cover it right now. The token is right. The account's owner can see why at ${APP} → Plan & billing.`,
+  bot_paused: `This bot is paused, so it neither sends nor receives. The token is right. Resume the bot at ${APP} → Bots, then try again. If that is refused, see ${APP} → Plan & billing.`,
+  bot_revoked: `This bot was removed. That can't be undone. Create a new bot at ${APP} → Bots, put its token in ${SETTINGS_FILE} and restart Claude Code.`,
+  subscription_invalid: `Nothing can be sent or received, because the Chatlytics subscription doesn't cover it right now. The token is right. The account's owner can see why at ${APP} → Plan & billing.`,
 };
 
 const raw = (data) => (typeof data === "string" ? data : JSON.stringify(data));

@@ -227,7 +227,6 @@ function writeStdout(line) {
 async function streamSession(deadline, dedupe, context, onConnected) {
   let attempt = 0;
   let supersededStreak = 0;
-  let lastOnline = Date.now();
   // Another program has the bot's messages, and the user knows. DO NOT take them back at once:
   // the two would take them from each other all the time.
   const known = knownTrouble();
@@ -235,6 +234,7 @@ async function streamSession(deadline, dedupe, context, onConnected) {
     supersededStreak = known.streak || 0;
     await waitWithLock(Math.min(known.until || 0, deadline) - Date.now());
   }
+  let lastOnline = Date.now();   // after that wait: it isn't time without a connection
   while (Date.now() < deadline) {
     heartbeat();
     if (lostLock) return { kind: 'stopped' };

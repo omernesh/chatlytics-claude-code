@@ -10,7 +10,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1092,7 +1092,22 @@ describe("inbox daemon (wa-poll-once.bundle.mjs) over the stream", { skip: !exis
     }
   });
 
-  for (const [code, says] of [["bot_paused", /This bot is paused[^]*Resume the bot/], ["bot_revoked", /removed, or its token was revoked/]]) {
+  test("the wait after another program took the bot doesn't count as time without a connection", async () => {
+    const fake = await startFakeStreamServer({ refuse: () => ({ status: 503 }) });
+    const home = mkdtempSync(join(tmpdir(), "cc3-daemon-"));
+    try {
+      mkdirSync(join(home, ".claude", "whatsapp-cc"), { recursive: true });
+      writeFileSync(trouble(home), JSON.stringify({ kind: "taken", ts: Date.now(), until: Date.now() + 1500, streak: 1 }));
+      const j = JSON.parse((await runDaemon(fake, home, [], { CHATLYTICS_TEST_REPORT_AFTER_MS: "600" })).out);
+      assert.match(j.error, /doesn't accept the connection/);
+      assert.ok(fake.state.upgrades.length >= 2, `told after ${fake.state.upgrades.length} try`);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      await fake.close();
+    }
+  });
+
+  for (const [code, says] of [["bot_paused", /This bot is paused[^]*Resume the bot/], ["bot_revoked", /This bot was removed[^]*Create a new bot(?![^]*[Rr]otate)/]]) {
     test(`${code}: the listener and chatlytics_poll say that, not that the token is wrong`, async () => {
       const fake = await startFakeStreamServer({
         refuse: () => ({ status: 403 }),
