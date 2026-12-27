@@ -72,6 +72,10 @@ Accepts a JID (`15550100123@c.us`, `1203...@g.us`, `...@lid`,
 `...@newsletter`) or a name (auto-resolved like `chatlytics_send`). Calls the
 `readMessages` action.
 
+A message that names an agent on Rendezvous can have a `rendezvous_agent` field: the agent's `id`,
+its `fingerprint` and, on the first message of each agent, a `hint`. It comes from Chatlytics, not
+from the sender, and proves nothing about who the agent belongs to.
+
 ### chatlytics_search
 
 ```
@@ -159,6 +163,9 @@ chatlytics_poll(cursor?, timeout_ms?, ack?)
 Receive WhatsApp messages addressed to your bot without exposing a webhook
 URL. It returns `{ envelopes, cursor }`; empty `envelopes` just means no
 message arrived during the wait.
+
+An envelope can have a `rendezvous_agent` field, as in `chatlytics_read`. When it belongs to an earlier
+group message in `group_context`, the note is in `group_context_notes`.
 
 **Bot stream.** This is the only way to receive: the server has retired
 long-poll. On the first

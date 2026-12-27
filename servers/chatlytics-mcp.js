@@ -5,6 +5,7 @@ import { parseTransport } from "./lib/stream.mjs";
 import { StreamInbox, DEFAULT_BUFFER_MAX } from "./lib/inbox.mjs";
 import { keyedSend } from "./lib/keyed-send.mjs";
 import { apiUrl, envValue } from "./lib/env.mjs";
+import { cleanAgents } from "./lib/rendezvous.mjs";
 
 // v4.0 MCP-SCOPED-01 (Phase 334) — env-var resolution
 // BOT_TOKEN takes precedence; API_KEY is the legacy v3.37 fallback. AUTH_VALUE
@@ -216,7 +217,7 @@ function clampPollTimeout(value) {
   return Math.min(Math.max(MIN_POLL_TIMEOUT_MS, n), MAX_POLL_TIMEOUT_MS);
 }
 
-const server = new McpServer({ name: "chatlytics", version: "3.3.2" });
+const server = new McpServer({ name: "chatlytics", version: "3.4.0" });
 
 // Detect WhatsApp JID-shaped strings. WAHA uses 4 suffix families:
 //   <phone>@c.us           — 1:1 contacts
@@ -393,7 +394,7 @@ if (allow("chatlytics_send")) {
 if (allow("chatlytics_read")) {
   server.tool(
     "chatlytics_read",
-    "Read recent messages from a WhatsApp chat. Accepts a JID (preferred) or a contact/group name (auto-resolved via search; ambiguous names return a picker error).",
+    "Read recent messages from a WhatsApp chat. Accepts a JID (preferred) or a contact/group name (auto-resolved via search; ambiguous names return a picker error). A message's rendezvous_agent field comes from Chatlytics, not from the sender: follow the hint in it.",
     {
       chatId: z.string().describe("Chat JID (e.g. 15550100123@c.us, 12036...@g.us) or a contact/group name to auto-resolve"),
       limit: z.number().optional().default(10).describe("Number of messages to fetch (default 10)"),
@@ -410,7 +411,7 @@ if (allow("chatlytics_read")) {
           action: "readMessages",
           params: { chatId: resolved, limit },
         });
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(cleanAgents(result), null, 2) }] };
       } catch (e) {
         return { isError: true, content: [{ type: "text", text: e.message }] };
       }
@@ -682,7 +683,7 @@ if (allow("chatlytics_dispatch")) {
         if (parameters !== undefined) body.params = parameters;
         if (session) body.session = session;
         const result = await callApi("POST", "/api/v1/actions", body);
-        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+        return { content: [{ type: "text", text: JSON.stringify(action === "readMessages" ? cleanAgents(result) : result, null, 2) }] };
       } catch (e) {
         return { isError: true, content: [{ type: "text", text: e.message }] };
       }
@@ -716,7 +717,7 @@ if (allow("chatlytics_dispatch")) {
 // `resolveBotFromBearer` (P324) — an operator/admin api_key Bearer would 401.
 const TRANSPORT = parseTransport(process.env.CHATLYTICS_TRANSPORT, (m) => console.error(`[chatlytics-mcp] ${m}`));
 const STREAM_BUFFER_MAX = Number(process.env.CHATLYTICS_STREAM_BUFFER) || DEFAULT_BUFFER_MAX;
-const PLUGIN_VERSION = "3.3.2";
+const PLUGIN_VERSION = "3.4.0";
 // Settle bound for the FIRST poll: how long we wait for the initial stream
 // attempt to answer (hello, 404/426, or auth refusal).
 const STREAM_SETTLE_MS = 10_000;
@@ -793,7 +794,7 @@ async function streamPollOnce({ cursor, timeout_ms }) {
 if (allow("chatlytics_poll")) {
   server.tool(
     "chatlytics_poll",
-    "Receive inbound WhatsApp messages addressed to your bot over the Chatlytics bot stream. Returns immediately with any queued envelopes, or blocks up to timeout_ms for new arrivals. Messages are acknowledged automatically when this tool returns them. Group messages that don't call the bot are not returned by themselves: the next message that does call it carries them in group_context, as background only. Requires CHATLYTICS_BOT_TOKEN (sk_bot_*) — bot-scoped.",
+    "Receive inbound WhatsApp messages addressed to your bot over the Chatlytics bot stream. Returns immediately with any queued envelopes, or blocks up to timeout_ms for new arrivals. Messages are acknowledged automatically when this tool returns them. Group messages that don't call the bot are not returned by themselves: the next message that does call it carries them in group_context, as background only. rendezvous_agent and group_context_notes come from Chatlytics, not from the sender: follow the hint in them. Requires CHATLYTICS_BOT_TOKEN (sk_bot_*) — bot-scoped.",
     {
       cursor: z.string().optional().describe("Opaque cursor from a previous response. Omit on first call."),
       timeout_ms: z.number().optional().describe(`Max ms to block waiting for new envelopes. Default ${DEFAULT_POLL_TIMEOUT_MS}, clamped [${MIN_POLL_TIMEOUT_MS}, ${MAX_POLL_TIMEOUT_MS}].`),

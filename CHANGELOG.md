@@ -8,6 +8,15 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
 
 ## [Unreleased]
 
+## [3.4.0] — date not set yet
+
+### Added
+
+- **The model is told when a message names an agent on Rendezvous.** The server can say so in the message's
+  `rendezvous_agent` field. Its hint, the agent's id and the fingerprint now reach the model apart from what the sender
+  wrote, in private chats and groups. The listener prints them as `notes`; `chatlytics_poll` and `chatlytics_read` leave
+  them as a field of the message. Without that field nothing changes.
+
 ## [3.3.2] — 2026-12-27
 
 ### Fixed
