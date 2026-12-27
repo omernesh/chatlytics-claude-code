@@ -25699,6 +25699,7 @@ ${list}`
   }
   return candidates[0].jid;
 }
+var SESSION_HINT = `Always pass the session_id of the message you answer or react to when it has trigger_source "from_me" (the listener shows it as "session \u2026"): your owner wrote it on their own phone, and without this a late answer leaves from the bot's number. Otherwise leave it out to use the default`;
 if (allow("chatlytics_send")) {
   server.tool(
     "chatlytics_send",
@@ -25706,7 +25707,7 @@ if (allow("chatlytics_send")) {
     {
       to: external_exports.string().describe("Contact name, chat ID, or phone number (with + and country code for somebody new; don't guess the country code, ask)"),
       text: external_exports.string().describe("Message text to send"),
-      session: external_exports.string().optional().describe("Session ID (uses default if omitted)"),
+      session: external_exports.string().optional().describe(SESSION_HINT),
       request_id: external_exports.string().max(255).optional().describe("Leave out for a new message: one is made and shown in the result. To retry the SAME message, pass the request_id from that result; it is never sent twice")
     },
     async ({ to, text, session, request_id }) => {
@@ -25974,7 +25975,7 @@ if (allow("chatlytics_dispatch")) {
       action: external_exports.string().describe("Action name from the Chatlytics catalog (e.g. 'react', 'pin', 'getGroup')"),
       target: external_exports.string().optional().describe("Chat ID, JID, or contact/group name (action-dependent)"),
       parameters: external_exports.record(external_exports.any()).optional().describe("Action-specific parameters object"),
-      session: external_exports.string().optional().describe("Session ID (uses default if omitted)")
+      session: external_exports.string().optional().describe(SESSION_HINT)
     },
     async ({ action, target, parameters, session }) => {
       if (AUTH_MODE === "none") {
