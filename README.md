@@ -290,7 +290,7 @@ Example asks:
 
 - "Send a WhatsApp message to Omer saying hello"
 - "Read my recent messages from the Team Chat group"
-- "Create a WhatsApp group called Beta Testers with Omer and Sammie"
+- "Create a WhatsApp group called Beta Testers with Omer and Sammie" (only if the owner allowed this bot to change groups)
 - "Who is in the Team Chat group?"
 - "Add a 🔥 reaction to my last message in Team Chat"
 - "Archive the chat with the plumber"

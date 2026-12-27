@@ -8,7 +8,7 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
 
 ## [Unreleased]
 
-## [3.3.1] — date not set yet
+## [3.3.1] — 2026-12-27
 
 ### Fixed
 

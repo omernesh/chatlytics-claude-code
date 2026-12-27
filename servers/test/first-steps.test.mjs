@@ -109,6 +109,11 @@ describe("settings", () => {
       assert.doesNotMatch(readFileSync(join(ROOT, file), "utf8").replace(/^\s*\/\/.*$/gm, ""), /sendPoll|sendImage|sendFile|muteChat/, file);
     }
   });
+  it("the guides call the page Connections", () => {
+    for (const file of ["README.md", "QUICKSTART.md", "docs/TOOLS.md", "docs/TROUBLESHOOTING.md"]) {
+      assert.doesNotMatch(readFileSync(join(ROOT, file), "utf8"), /→ Sessions|\*\*Sessions\*\*|Sessions: /, file);
+    }
+  });
   it("every slash command in the guides is there", () => {
     for (const guide of ["README.md", "QUICKSTART.md"]) {
       for (const [, name] of readFileSync(join(ROOT, guide), "utf8").matchAll(/`\/([a-z-]*(?:whatsapp|allowlist))\b/g)) {
