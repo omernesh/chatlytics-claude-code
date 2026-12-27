@@ -4522,7 +4522,7 @@ async function streamSession(deadline, dedupe, context, onConnected) {
     if (outcome.closeCode === CLOSE_SUPERSEDED) return { kind: "taken", until: Date.now() + delay, streak: supersededStreak };
     if (outcome.hello) lastOnline = Date.now();
     else if (Date.now() - lastOnline >= REPORT_AFTER_MS) {
-      return { kind: outcome.httpStatus === 409 ? "duplicate" : "offline", status: outcome.httpStatus, detail: outcome.describe() };
+      return { kind: outcome.httpStatus === 409 ? "duplicate" : "offline", status: outcome.httpStatus, detail: outcome.httpStatus ? outcome.describe() : outcome.error || outcome.describe() };
     }
     await waitWithLock(Math.min(delay, Math.max(0, deadline - Date.now()), outcome.hello ? delay : REPORT_AFTER_MS));
   }
