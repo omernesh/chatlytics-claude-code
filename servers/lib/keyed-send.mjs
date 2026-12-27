@@ -47,9 +47,11 @@ function partlySent(data) {
 /**
  * @param {(method: string, path: string, body?: object, timeoutMs?: number) => Promise<any>} call
  *   rejects with an Error carrying `status` and `data` when the server answered.
+ * @param {() => Promise<boolean>} [onUnpaired] the bot may not write to this chat: give it
+ *   access. True sends once more, under the same id: a refused send doesn't use the id up.
  * @returns {Promise<{ isError: boolean, text: string }>}
  */
-export async function keyedSend({ call, body, requestId, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export async function keyedSend({ call, body, requestId, onUnpaired, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const id = requestId?.trim() || `cc-${randomUUID()}`;
   const started = now();
   try {
@@ -58,6 +60,11 @@ export async function keyedSend({ call, body, requestId, now = Date.now, sleep =
     const replay = data?.idempotent_replay === true ? "Already sent earlier under this request_id, not sent again.\n" : "";
     return { isError: false, text: `${replay}${JSON.stringify(data, null, 2)}\nrequest_id: ${id}` };
   } catch (err) {
+    if (err.status === 403 && err.data?.error === "bot_unpaired") {
+      if (onUnpaired && (await onUnpaired())) return keyedSend({ call, body, requestId: id, now, sleep });
+      const hint = err.data.hint ? ` ${err.data.hint}` : "";
+      return { isError: true, text: `Not sent: this bot may not write to this chat (bot_unpaired).${hint}\nIf you try this same message again, pass request_id "${id}".` };
+    }
     if (!outcomeOpen(err)) {
       const next =
         err.data?.code === "send_outcome_unknown"

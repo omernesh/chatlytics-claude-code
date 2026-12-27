@@ -8,6 +8,21 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
 
 ## [Unreleased]
 
+## [3.3.1] — 2026-12-27
+
+### Fixed
+
+- **Writing to somebody on the bot's allow-list works also when the bot had no access to them yet** (#17). The list decides
+  who reaches the bot, not whom it may write to, so the message was refused with `bot_unpaired`. The bot now takes 8 hours
+  of access, as it does for new contacts, and says so.
+- Writing to somebody who isn't on the list no longer cuts a longer or permanent access to 8 hours.
+- When the bot may not write to a chat, the error says that and how to change it. It used to say that the token was wrong.
+- The guides and the skill no longer suggest polls, pictures and files through `chatlytics_dispatch`. The server refuses
+  them with a bot token.
+- `chatlytics_login` no longer prints "Sessions: unknown". It says "WhatsApp: connected" when the phone is connected.
+- The page with your WhatsApp numbers is called "Connections" in the texts, as on the website.
+- The guide said that a mention always reaches the bot in a group. That is so only when the bot's trigger is `@`.
+
 ## [3.3.0] — 2026-12-27
 
 ### Before you update

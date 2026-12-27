@@ -179,7 +179,7 @@ Expected response:
 
 ```
 ✅ Connected to Chatlytics at https://node.chatlytics.ai (auth mode: bot_token).
-Webhook registered. Sessions: 1.
+Webhook registered.
 Bot: my-bot (fp=a1b2c3d4)
 Session: abc12345_yourname
 Default bot: yes
@@ -211,10 +211,12 @@ To receive messages from a contact or group, add them to the allow-list:
 > on your allow-list, they're automatically granted **8 hours** of allow-list access
 > (DMs only) so their reply routes straight back into this conversation. It
 > auto-expires after 8 hours — use `/add-to-allowlist <contact>` to keep them
-> permanently.
+> permanently. The list decides who reaches the bot. If the bot may not write to somebody on it yet, sending gives it
+> 8 hours for that too.
 
 > **When does a message reach you?** In a direct chat: when the sender is on the list and, if your bot has a trigger word,
-> uses it. In a group: when the group is on the list and somebody mentions the bot or uses its trigger word.
+> uses it. In a group: when the group is on the list and the message calls the bot, with its trigger word or, if the bot's
+> trigger is `@`, with a mention.
 
 **Pictures, voice notes and files** show as `[picture]`, `[voice note or audio]`, `[video]`, `[file]` or `[sticker]`. Ask
 Claude to look at one: it saves the file and can read pictures, PDFs and text. It can't listen to a voice note. A saved
@@ -275,7 +277,7 @@ The plugin ships 11 MCP tools:
 | `chatlytics_actions` | List the full action catalog (~100 actions) |
 | `chatlytics_health` | Check connection and session status |
 | `chatlytics_login` | Validate your bot token and confirm identity |
-| `chatlytics_dispatch` | Invoke any action by name (polls, reactions, media, groups, labels…) |
+| `chatlytics_dispatch` | Invoke an action by name (reactions, pins, group and contact lookups…). It sends no messages, polls or files with a bot token |
 | `chatlytics_poll` | Receive inbound messages (bot stream; bot token required) |
 | `chatlytics_configure` | Self-configure the bot (trigger, access policy, display name…) |
 | `chatlytics_daily_summary_history` | Read the Daily Summaries of the last 30 days (bot token required) |
@@ -288,10 +290,10 @@ Example asks:
 
 - "Send a WhatsApp message to Omer saying hello"
 - "Read my recent messages from the Team Chat group"
-- "Create a WhatsApp group called Beta Testers with Omer and Sammie"
-- "Send a poll to Team Chat asking lunch options"
+- "Create a WhatsApp group called Beta Testers with Omer and Sammie" (only if the owner allowed this bot to change groups)
+- "Who is in the Team Chat group?"
 - "Add a 🔥 reaction to my last message in Team Chat"
-- "Mute the marketing channel for 24 hours"
+- "Archive the chat with the plumber"
 
 ---
 
@@ -342,7 +344,7 @@ Did you use the npm or scripted install? Then run `claude mcp remove -s user cha
 | "no stream route (HTTP 404/426)" | The server at `CHATLYTICS_API_URL` does not offer the bot stream, so nothing can be received | Check `CHATLYTICS_API_URL` (default `https://node.chatlytics.ai`). The plugin retries by itself. |
 | Warning about `CHATLYTICS_TRANSPORT=longpoll` | The server retired long-poll | Remove the setting. Messages still arrive over the bot stream. |
 | Tools missing after install | Mid-session install | Restart the Claude Code session |
-| `webhook_registered` not true | WhatsApp session disconnected | Open app.chatlytics.ai → Sessions and re-scan the QR code |
+| `webhook_registered` not true | WhatsApp session disconnected | Open app.chatlytics.ai → Connections and re-scan the QR code |
 
 Full failure matrix: [docs/TROUBLESHOOTING.md](./docs/TROUBLESHOOTING.md).
 

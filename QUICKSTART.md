@@ -8,7 +8,7 @@ Goal: send your first WhatsApp message from Claude Code and receive replies in r
 
 - **Claude Code installed** — see https://docs.claude.com/en/docs/claude-code
 - **A Chatlytics account** with a linked WhatsApp session. Sign in at
-  [app.chatlytics.ai](https://app.chatlytics.ai). Under **Sessions**, the session
+  [app.chatlytics.ai](https://app.chatlytics.ai). Under **Connections**, the session
   should show `WORKING`. If not, scan the QR code from WhatsApp on your phone
   (Settings → Linked Devices).
 
@@ -78,7 +78,7 @@ Expected output:
 
 ```
 ✅ Connected to Chatlytics at https://node.chatlytics.ai (auth mode: bot_token).
-Webhook registered. Sessions: 1.
+Webhook registered.
 Bot: my-bot (fp=a1b2c3d4)
 Session: abc12345_yourname
 Default bot: yes
@@ -116,8 +116,8 @@ The next message they send will appear directly in your conversation:
 ────────────────────────────────────────
 ```
 
-A picture shows as `[picture]`: ask Claude to look at it. A group only reaches you when it is on the list and somebody
-mentions the bot or uses its trigger word.
+A picture shows as `[picture]`: ask Claude to look at it. A group only reaches you when it is on the list and the
+message calls the bot, with its trigger word or, if the bot's trigger is `@`, with a mention.
 
 To reply:
 
@@ -139,7 +139,7 @@ have two sessions open, close the second one to hand the listener back.
 | Messages not showing | Verify `CHATLYTICS_BOT_TOKEN` is set; restart the session and type anything; check `/list-allowlist` |
 | Request times out | `CHATLYTICS_API_URL` is pointing somewhere wrong — reset it to `https://node.chatlytics.ai` |
 | Tools not found | Restart Claude Code after install |
-| `webhook_registered` not true | Session disconnected — re-scan QR at app.chatlytics.ai → Sessions |
+| `webhook_registered` not true | Session disconnected — re-scan QR at app.chatlytics.ai → Connections |
 
 ---
 

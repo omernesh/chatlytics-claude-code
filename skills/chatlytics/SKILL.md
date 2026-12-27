@@ -38,7 +38,7 @@ need to set it. Just set `CHATLYTICS_BOT_TOKEN` for the standard setup.
 | `chatlytics_actions` | User asks what WhatsApp operations are available |
 | `chatlytics_health` | User asks about connection status |
 | `chatlytics_login` | User just installed the plugin and wants to verify their bot token + connection |
-| `chatlytics_dispatch` | User asks for any action beyond send/read/search (groups, polls, reactions, labels, media, presence, etc.) |
+| `chatlytics_dispatch` | User asks for a reaction, a pin, an edit, archiving, or a lookup of a group, contact or label. With a bot token it sends no polls, pictures or files |
 | `chatlytics_poll` | Receive inbound WhatsApp messages (bot stream, webhook-less). Requires `CHATLYTICS_BOT_TOKEN`. |
 | `chatlytics_configure` | User wants to change the bot's own display name, trigger word, message prefix/suffix, keyword filter, or DM/group allow-lists. Requires `CHATLYTICS_BOT_TOKEN`. |
 | `chatlytics_daily_summary_history` | User asks what was in the daily summaries of the last 30 days (`day`, `subscription_id`, `limit`, `cursor`; follow `next_cursor`). Reads only, sends nothing. Requires `CHATLYTICS_BOT_TOKEN`. |
@@ -71,8 +71,8 @@ Use `chatlytics_read` with a chat ID to see recent messages. To find the chat ID
 ## Advanced actions
 
 The 6 core tools (send/read/search/directory/actions/health) cover the common
-cases. For everything else — group management, polls, reactions, labels, media,
-status, presence, profile updates — use `chatlytics_dispatch`.
+cases. For reactions, pins, edits, archiving and lookups of groups, contacts
+and labels, use `chatlytics_dispatch`.
 
 Workflow:
 1. Call `chatlytics_actions` to discover the full catalog (~100 actions).
@@ -82,11 +82,8 @@ Workflow:
 
 Examples:
 
-- "Create a WhatsApp group called 'Beta Testers' with these contacts":
+- "Create a WhatsApp group called 'Beta Testers' with these contacts" (only if the owner allowed this bot to change groups):
   `chatlytics_dispatch(action: "createGroup", parameters: { name: "Beta Testers", participants: ["15550100123@c.us", "..."] })`
-
-- "Send a poll to the team chat with 3 options":
-  `chatlytics_dispatch(action: "sendPoll", target: "Team Chat", parameters: { poll: { name: "Lunch?", options: ["Pizza", "Sushi", "Salad"], multipleAnswers: false } })`
 
 - "Add a fire reaction to message X":
   `chatlytics_dispatch(action: "react", parameters: { messageId: "true_972...@c.us_3EB0...", reaction: "🔥" })`
@@ -97,8 +94,9 @@ If the action name is wrong, the API returns a clear error — call
 Bot-token scoping: on the dispatch route, bot tokens are confined to a
 server-side dispatchable-actions allowlist — admin/destructive verbs return
 `403 bot_action_not_dispatchable`, and send-class verbs return
-`403 bot_send_via_dispatch_denied` (use `chatlytics_send` for text sends —
-it routes through the gated `/api/v1/send`).
+`403 bot_send_via_dispatch_denied`. Text goes through `chatlytics_send`.
+For polls, pictures, files and voice notes this plugin has no tool with a
+bot token: tell the user so instead of trying other actions.
 
 ## Self-configuration
 
@@ -143,5 +141,5 @@ a bot stream, never both at the same time.
 
 - Always confirm before sending messages to new contacts
 - Don't send multiple messages in rapid succession (rate limited)
-- For media (images, files), use `chatlytics_dispatch` with the media-send action (e.g. `sendImage`, `sendFile`) — discover the exact name via `chatlytics_actions`
+- This plugin can't send pictures or files with a bot token. Say so, and offer to send a link as text
 - If `chatlytics_health` returns unhealthy, tell the user the WhatsApp connection is down
