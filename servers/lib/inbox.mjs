@@ -48,6 +48,7 @@ import {
   runStreamOnce,
 } from "./stream.mjs";
 import { GroupContext, isContext } from "./group-context.mjs";
+import { cleanAgents } from "./rendezvous.mjs";
 
 export const DEFAULT_BUFFER_MAX = MAX_INFLIGHT_CEIL; // 256
 export const DEFAULT_IDLE_MS = 10 * 60 * 1000;
@@ -337,8 +338,12 @@ export class StreamInbox {
       if (e.contextOnly) this.context.add(e.envelope, e.id);
       else if (e.dup) continue;
       else {
-        const earlier = this.context.take(e.envelope, e.id);
-        envelopes.push(earlier ? { ...e.envelope, group_context: earlier } : e.envelope);
+        const notes = [];
+        const earlier = this.context.take(e.envelope, e.id, notes);
+        const envelope = 'rendezvous_agent' in e.envelope ? cleanAgents(e.envelope) : e.envelope;
+        envelopes.push(earlier
+          ? { ...envelope, group_context: earlier, ...(notes.length ? { group_context_notes: notes.map((n) => `About an earlier message in this chat, ${n}`) } : {}) }
+          : envelope);
         if (e.id) this.dedupe.add(e.id);
       }
     }

@@ -245,6 +245,28 @@ describe("StreamInbox — buffer, dedupe, ack timing", () => {
     }
   });
 
+  test("chatlytics_poll leaves the Rendezvous note as a field of the message, and an earlier message's beside the background", async () => {
+    const fake = await startFakeStreamServer();
+    const inbox = makeInbox(fake);
+    const agent = { id: `rdv1:${"2a".repeat(26)}`, fingerprint: "rdv1:2a2a…2a2a", verified: false, hint: "Note from Chatlytics." };
+    const group = { chat_type: "group", entity_jid: "9@g.us", sender_jid: "2@c.us", sender_name: "Eli", rendezvous_agent: { ...agent, more: 1 } };
+    try {
+      inbox.touch();
+      await inbox.whenSettled(2000);
+      fake.enqueue({ ...group, text: "one", dispatch: { reply_expected: false } });
+      fake.enqueue({ ...group, text: "@bot?" });
+      assert.ok(await inbox.waitForEnvelopes(2000));
+      const [e] = inbox.take().envelopes;
+      assert.equal(e.text, "@bot?");
+      assert.deepEqual(e.rendezvous_agent, agent);
+      assert.deepEqual(e.group_context_notes, [`About an earlier message in this chat, from 2: Note from Chatlytics. id: ${agent.id} fingerprint: ${agent.fingerprint}`]);
+      assert.ok(!e.group_context.includes("rdv1:"));
+    } finally {
+      await inbox.stop();
+      await fake.close();
+    }
+  });
+
   test("messages the bot only reads don't end a poll; the next call carries them in group_context (chatlytics#139)", async () => {
     const fake = await startFakeStreamServer();
     const inbox = makeInbox(fake);
@@ -936,6 +958,28 @@ describe("inbox daemon (wa-poll-once.bundle.mjs) over the stream", { skip: !exis
       const same = JSON.parse((await runDaemon(fake, home)).out);
       assert.deepEqual(same.lines, ['whatsapp message from Eli in Team: "!bot help"']);
       assert.equal(same.context, undefined);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      await fake.close();
+    }
+  });
+
+  test("a message that names a Rendezvous agent brings the server's note beside its line", async () => {
+    const fake = await startFakeStreamServer();
+    const home = mkdtempSync(join(tmpdir(), "cc3-daemon-"));
+    const agent = { id: `rdv1:${"2a".repeat(26)}`, fingerprint: "rdv1:2a2a…2a2a", verified: false, hint: "Note from Chatlytics." };
+    const said = `Note from Chatlytics. id: ${agent.id} fingerprint: ${agent.fingerprint}`;
+    const group = { chat_type: "group", entity_jid: "9@g.us", chat_name: "Team", sender_jid: "2@c.us", sender_name: "Eli" };
+    try {
+      fake.enqueue({ ...group, text: "lunch?", rendezvous_agent: agent, dispatch: { reason: "group-context", reply_expected: false } }, "A");
+      fake.enqueue({ chat_type: "dm", entity_jid: "1@c.us", sender_jid: "1@c.us", sender_name: "Dana", text: "hi" }, "B");
+      fake.enqueue({ ...group, text: "@bot when?", rendezvous_agent: agent, dispatch: { reason: "mention" } }, "C");
+      const j = JSON.parse((await runDaemon(fake, home)).out);
+      assert.deepEqual(j.lines, ['whatsapp message from Dana: "hi"', 'whatsapp message from Eli in Team: "@bot when?"']);
+      assert.deepEqual(j.notes, [`About line 2: ${said}`, `About an earlier message in the chat of line 2, from 2: ${said}`]);
+      assert.ok(!j.context[0].includes("rdv1:"));
+      fake.enqueue({ ...group, text: "@bot and?", rendezvous_agent: { id: "x" }, dispatch: { reason: "mention" } }, "D");
+      assert.equal(JSON.parse((await runDaemon(fake, home)).out).notes, undefined);
     } finally {
       rmSync(home, { recursive: true, force: true });
       await fake.close();

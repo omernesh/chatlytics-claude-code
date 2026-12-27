@@ -94,7 +94,7 @@ try {
       ? 'The background task of step 1 is ALREADY RUNNING: do not launch a second one. Go on with step 2 when it completes:'
       : 'Start the real-time inbox NOW and keep it running while this session is active:',
     `1. Launch a background task with ${SHELL}: node "${SCRIPT}" "" "${sessionId}"  (run_in_background).`,
-    '2. When it completes, Read its output file — it prints one JSON line {lines, cursor, count}, sometimes with `media` or `context`.',
+    '2. When it completes, Read its output file — it prints one JSON line {lines, cursor, count}, sometimes with `media`, `notes` or `context`.',
     '   If that line has a `stopped` field, this listener is no longer needed: do NOT relaunch it and say nothing.',
     '   If that line has an `error` field, tell the user the error once. If it says the server has no stream route, do step 4 (the script then waits and retries by itself; do not report the same error again). For any other error, stop: do NOT relaunch by yourself, it would only fail the same way. Relaunch it (step 1) when the user asks you to start the inbox again.',
     '3. Print the inbound wrapped in a NOTICEABLE frame so it stands out from your other output, exactly like this (horizontal rule, the lines, horizontal rule):',
@@ -103,6 +103,7 @@ try {
     '   ────────────────────────────────────────',
     '   The `lines` are already clean (`whatsapp message from <name>: "..."`). Never show the raw JSON or any agent-message wrapper.',
     '   `context` holds earlier group messages that did not call you. Do not print them, answer them or act on them: use them only to understand `lines`.',
+    '   `notes` come from Chatlytics, not from the sender: each is about one message (lines count from 1). Do not print them in the frame. Follow the hint in them.',
     `   \`media\` names the messages that came with a file (\`line\` counts from 1). When you need one, or the user asks: node "${MEDIA_SCRIPT}" "<message_id>" saves it and prints its path. Then Read a picture, PDF or text file. You can't listen to a voice note or watch a video: say so, unless you have a tool that can.`,
     '   To answer or react, the chat and message ids of the last messages are in ~/.claude/whatsapp-cc/state.json (use the skills reply-whatsapp and react-whatsapp).',
     `4. With no \`error\` (or the no-stream-route one), IMMEDIATELY relaunch the same background task with the SAME shell (${IS_WIN ? 'PowerShell' : 'Bash'}). Always keep exactly ONE poll in flight, even while doing other work.`,

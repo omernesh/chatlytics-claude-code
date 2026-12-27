@@ -22,6 +22,9 @@
  * end this script: they are kept in group-context.json, acked, and printed as
  * `context` together with the next message in that chat that does call the bot.
  *
+ * `notes` holds what Chatlytics itself says about a line (`rendezvous_agent`),
+ * apart from what the sender wrote.
+ *
  * CHATLYTICS_TRANSPORT = auto (default) | stream — both mean the stream. The
  * server has retired long-poll; `longpoll` only prints a warning on stderr.
  * Transient failures back off and retry the stream. A server with no stream
@@ -56,6 +59,7 @@ import { apiUrl, envValue } from '../servers/lib/env.mjs';
 import { STATE_DIR as DIR, isFresh, readLock, writeLock } from '../servers/lib/listener-lock.mjs';
 import { noteRecent } from '../servers/lib/recent.mjs';
 import { GroupContext, isContext } from '../servers/lib/group-context.mjs';
+import { agentNote } from '../servers/lib/rendezvous.mjs';
 
 const TOKEN = envValue('CHATLYTICS_BOT_TOKEN');
 const API = apiUrl();
@@ -157,7 +161,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // v3.0.0 stream path
 // ---------------------------------------------------------------------------
 
-const VERSION = '3.3.2';
+const VERSION = '3.4.0';
 // Coalesce a burst into one hand-off: print once the stream has been quiet for
 // QUIET_MS after the last new envelope (at most COALESCE_MAX_MS after the
 // first). A burst that fits the window is then handed off whole, so nothing is
@@ -235,16 +239,23 @@ async function streamSession(deadline, dedupe, context, onConnected) {
         const lines = [];
         const earlier = [];
         const media = [];
+        const notes = [];
         const called = [];
         for (const f of batch) {                       // in order: a call gets only what came before it
           if (f.dup) continue;
           if (f.contextOnly) context.add(f.envelope, f.id);
           else {
-            try { lines.push(await formatEnvelope(f.envelope)); } catch { /* skip one bad envelope */ }
+            try {
+              lines.push(await formatEnvelope(f.envelope));
+              const agent = agentNote(f.envelope);
+              if (agent) notes.push(`About line ${lines.length}: ${agent}`);
+            } catch { /* skip one bad envelope */ }
             called.push(f.envelope);
             const label = mediaLabel(f.envelope);
             if (label && f.envelope.message_id) media.push({ line: lines.length, what: label, message_id: f.envelope.message_id });
-            const kept = context.take(f.envelope, f.id);
+            const before = [];
+            const kept = context.take(f.envelope, f.id, before);
+            notes.push(...before.map((n) => `About an earlier message in the chat of line ${lines.length}, ${n}`));
             if (kept) earlier.push(kept);
             if (f.id) dedupe.add(f.id);
           }
@@ -253,7 +264,7 @@ async function streamSession(deadline, dedupe, context, onConnected) {
         await noteRecent(RECENT_FILE, called, resolveName);
         cursor = last.cursor;
         saveState(cursor, dedupe);                     // resume point survives a crash
-        await writeStdout(JSON.stringify({ lines, ...(media.length ? { media } : {}), ...(earlier.length ? { context: earlier } : {}), cursor, count: lines.length }));
+        await writeStdout(JSON.stringify({ lines, ...(media.length ? { media } : {}), ...(notes.length ? { notes } : {}), ...(earlier.length ? { context: earlier } : {}), cursor, count: lines.length }));
         delivered = true;
         context.save();
         // ACK only after the hand-off line is written.
