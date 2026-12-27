@@ -1,4 +1,4 @@
-# Troubleshooting (v2.2.0)
+# Troubleshooting
 
 First diagnostic step is always the same: ask Claude to run
 `chatlytics_login`. It checks `/health`, asserts `webhook_registered: true`,
@@ -12,8 +12,12 @@ problems from auth problems.
 |---------|--------------|-----|
 | `⚠️ Chatlytics needs a bot token...` onboarding prompt | Neither `CHATLYTICS_BOT_TOKEN` nor `CHATLYTICS_API_KEY` is set | Create a bot at https://app.chatlytics.ai → Bots → Create Bot, add `CHATLYTICS_BOT_TOKEN` to your settings `env` block (or re-run `node scripts/install.mjs --token ...`), restart Claude Code. |
 | `Failed to parse URL from ${CHATLYTICS_API_URL}/…` | Versions up to 3.2.1 needed `CHATLYTICS_API_URL` although the guide called it optional | Update the plugin, or set `CHATLYTICS_API_URL` to `https://node.chatlytics.ai` in the `env` block, and restart. |
-| `Chatlytics API rejected the credential (HTTP 401)` | Token wrong, revoked, rotated past its 24h grace window — or something is stripping/rewriting the `Authorization: Bearer` header | Rotate at app.chatlytics.ai → Bots → rotate-token, copy the new `sk_bot_*`, update settings (or `install.mjs --token`), restart. Note the API uses `Authorization: Bearer`, **not** `X-Api-Key`. |
-| `Chatlytics API rejected the credential (HTTP 403)` | Credential valid but the bot's `permission_scope` blocks the action | Use a tool inside the bot's allowed actions, or update the scope at app.chatlytics.ai → Bots → Permissions. |
+| `Chatlytics rejected the credential (HTTP 401)` | Token wrong, rotated past its 24h grace window — or something is stripping/rewriting the `Authorization: Bearer` header | Rotate at app.chatlytics.ai → Bots → rotate-token, copy the new `sk_bot_*`, update settings (or `install.mjs --token`), restart. Note the API uses `Authorization: Bearer`, **not** `X-Api-Key`. |
+| `HTTP 403: This bot is paused` | The bot is paused. The token is right | Resume it at app.chatlytics.ai → Bots. If that is refused, see Plan & billing there. For messages to arrive again, ask Claude to start the WhatsApp inbox |
+| `HTTP 403: This bot was removed` | The bot is gone, and that can't be undone | Create a new bot, put its token in the settings and restart Claude Code |
+| `HTTP 403: Nothing can be sent or received, because the Chatlytics subscription…` | The subscription doesn't cover it | The account's owner looks at app.chatlytics.ai → Plan & billing |
+| `HTTP 403: Chatlytics knows this token, but doesn't allow this` | The bot may not do this | The raw response names the reason. What a bot may do is set at app.chatlytics.ai → Bots |
+| `… answered with a web page, not as Chatlytics does` / `… doesn't know this address` | `CHATLYTICS_API_URL` points somewhere else | Remove it from `~/.claude/settings.json` and restart Claude Code |
 | `403 bot_action_not_dispatchable` from `chatlytics_dispatch` | Bot tokens are confined to a dispatchable-actions allowlist on `/api/v1/actions` — admin/destructive verbs are operator-only | Use the operator api_key path for admin operations, or stay within the dispatchable set (`chatlytics_actions` lists the catalog). |
 | `403 bot_send_via_dispatch_denied` | Tried `chatlytics_dispatch(action: "send")` with a bot token — send-class verbs are denied on the generic dispatcher | Use `chatlytics_send` — it targets the gated `POST /api/v1/send` route. |
 | `chatlytics_poll requires CHATLYTICS_BOT_TOKEN` | Inbound is bot-scoped; the legacy api_key can't drive it | Provision a bot token and add `CHATLYTICS_BOT_TOKEN`; restart Claude Code. Same applies to `chatlytics_configure`. |
@@ -22,17 +26,19 @@ problems from auth problems.
 | Requests **time out** (~10–30s, `AbortError`) | `CHATLYTICS_API_URL` was overridden and points at an unreachable address | Unset `CHATLYTICS_API_URL` to use the default `https://node.chatlytics.ai`, or re-run `node scripts/install.mjs` (no `--url`) to restore it. |
 | **Connection refused** (instant) | Wrong host or port — nothing listens there | Hosted default is `https://node.chatlytics.ai`, no port in the URL (Cloudflare proxies 443). |
 | `SUPERSEDED (4409)` in the MCP / listener log | Two stream consumers on one bot token — newest wins | Keep one consumer per bot (one session calling `chatlytics_poll`, or the inbox listener). The loser backs off 60-300 s; an idle MCP consumer releases the bot after 10 min. |
-| `the server has no stream route (HTTP 404/426)` | The server at `CHATLYTICS_API_URL` does not offer the bot stream, so no messages can be received | Check `CHATLYTICS_API_URL` (default `https://node.chatlytics.ai`). The plugin retries by itself. |
+| `The server has no stream route (HTTP 404/426)` | The server at `CHATLYTICS_API_URL` does not offer the bot stream, so no messages can be received | Check `CHATLYTICS_API_URL` (default `https://node.chatlytics.ai`). The plugin retries by itself. |
 | Warning: `CHATLYTICS_TRANSPORT=longpoll` | The server retired long-poll | Remove the setting. The bot stream is already being used. |
 | `chatlytics_health` shows `inbound.transport: stopped` | Token rejected on the stream (4401/4403/401/403), or the server has no stream route | For a rejected token, fix `CHATLYTICS_BOT_TOKEN` (or resume the bot) and restart Claude Code. For no stream route, see above. |
-| `stream rejected the bot token …` from the inbox listener | Token rejected, or the bot is paused. The listener has stopped and does not start again by itself | Fix the token or resume the bot, then restart the session or ask Claude to start the WhatsApp inbox again |
-| `⚠️ webhook_registered is not true` from `chatlytics_login` | WhatsApp session disconnected or never paired | app.chatlytics.ai → Connections → re-scan the QR code from WhatsApp on your phone. |
+| `The inbox listener has stopped and does not start again by itself` | The token was refused, the bot is paused or was removed, or the address is wrong. The text before it says which | Fix it, then restart the session or ask Claude to start the WhatsApp inbox again |
+| `No WhatsApp messages arrive at the moment` from the inbox listener | Nothing could be received for two minutes | Check the internet connection. The listener keeps trying and says nothing more until it is back |
+| `Another program or computer now receives this bot's messages` | The same bot is used in two places | Close the other one, or create a second bot |
+| `⚠️ webhook_registered is not true` from `chatlytics_login` | WhatsApp session disconnected or never paired | app.chatlytics.ai → WhatsApp numbers → re-scan the QR code from WhatsApp on your phone. |
 | `No WhatsApp contact, group, or channel found matching "X"` | Name resolution found nothing | Ask Claude to `chatlytics_search` for it — search is fuzzier than the send/read resolver. |
 | `Multiple matches for "X"` | Ambiguous name | The error lists up to 10 candidates with JIDs — retry with the exact JID. |
 | Tools missing after install / `claude mcp add` | Mid-session MCP installs do **not** surface tools until the session restarts | Restart the Claude Code session, then verify with `chatlytics_login`. |
 | MCP server gone after a plugin update | The plugin cache is version-pinned and wiped on every update; absolute-path registrations into the cache die with it | Use the scripted user-scope install (`node scripts/install.mjs`) — it copies the bundle to the stable path `~/.chatlytics/mcp/chatlytics-mcp.mjs`, outside any cache. Idempotent; re-run after updates. |
 | `Cannot use import statement outside a module` | A copy of the bundle was renamed `.js` and placed where no `"type":"module"` package.json applies | Keep the `.mjs` extension (v2.2.0+ ships `chatlytics-mcp.bundle.mjs` precisely so it loads from any path). |
-| `session not found` from the API | The `session` parameter passed per-call doesn't match a real session ID | Copy the exact session ID from app.chatlytics.ai → Connections. Bot tokens are unaffected — the server pins the session automatically. |
+| `session not found` from the API | The `session` parameter passed per-call doesn't match a real session ID | Copy the exact session ID from app.chatlytics.ai → WhatsApp numbers. Bot tokens are unaffected — the server pins the session automatically. |
 
 ## Reading the server's startup log
 

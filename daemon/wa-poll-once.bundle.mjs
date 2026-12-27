@@ -3684,16 +3684,16 @@ var CLOSE_FORBIDDEN = 4403;
 var CLOSE_SUPERSEDED = 4409;
 var UNAVAILABLE_STATUSES = /* @__PURE__ */ new Set([404, 426]);
 var TRANSPORTS = /* @__PURE__ */ new Set(["auto", "stream"]);
-function parseTransport(raw, warn = () => {
+function parseTransport(raw2, warn = () => {
 }) {
-  const v = String(raw ?? "").trim().toLowerCase();
+  const v = String(raw2 ?? "").trim().toLowerCase();
   if (!v) return "auto";
   if (TRANSPORTS.has(v)) return v;
   if (v === "longpoll") {
     warn("CHATLYTICS_TRANSPORT=longpoll: the server has retired long-poll, so the bot stream is used instead \u2014 remove this setting");
     return "auto";
   }
-  warn(`transport ${JSON.stringify(String(raw).slice(0, 40))} is not one of auto/stream \u2014 using 'auto'`);
+  warn(`transport ${JSON.stringify(String(raw2).slice(0, 40))} is not one of auto/stream \u2014 using 'auto'`);
   return "auto";
 }
 var DedupeCache = class {
@@ -3760,9 +3760,9 @@ function streamUrl(baseUrl) {
   return base + STREAM_PATH;
 }
 function parseRetryAfterMs(headers) {
-  const raw = headers?.["retry-after"];
-  if (raw == null) return null;
-  const n = Number(String(Array.isArray(raw) ? raw[0] : raw).trim());
+  const raw2 = headers?.["retry-after"];
+  if (raw2 == null) return null;
+  const n = Number(String(Array.isArray(raw2) ? raw2[0] : raw2).trim());
   return Number.isFinite(n) && n >= 0 ? n * 1e3 : null;
 }
 var StreamOutcome = class {
@@ -3917,12 +3917,12 @@ function runStreamOnce(opts) {
     });
     ws.on("ping", alive);
     ws.on("pong", alive);
-    ws.on("message", (raw, isBinary) => {
+    ws.on("message", (raw2, isBinary) => {
       alive();
       if (isBinary) return;
       let frame;
       try {
-        frame = JSON.parse(raw.toString("utf8"));
+        frame = JSON.parse(raw2.toString("utf8"));
       } catch {
         log("warn", "stream: non-JSON frame ignored");
         return;
@@ -4016,9 +4016,9 @@ function messageText(env) {
 var CHAT_NAME_MAX = 80;
 var NAME_PUNCTUATION = /["'`[\](){}<>\\]/g;
 var STRIPPED = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}]/gu;
-function cleanChatName(raw) {
-  if (typeof raw !== "string") return null;
-  const clean = raw.replace(STRIPPED, " ").replace(NAME_PUNCTUATION, " ").split(/\s+/).filter(Boolean).join(" ");
+function cleanChatName(raw2) {
+  if (typeof raw2 !== "string") return null;
+  const clean = raw2.replace(STRIPPED, " ").replace(NAME_PUNCTUATION, " ").split(/\s+/).filter(Boolean).join(" ");
   return [...clean].slice(0, CHAT_NAME_MAX).join("").trim() || null;
 }
 async function formatEnvelope(env, resolveName2) {
@@ -4049,12 +4049,46 @@ async function formatEnvelope(env, resolveName2) {
 
 // lib/env.mjs
 function envValue(name, env = process.env) {
-  const value = (env[name] ?? "").trim();
+  const value = (env[name] ?? "").trim().replace(/^(["'])(.*)\1$/, "$2").trim();
   return /^\$\{[^}]*\}$/.test(value) ? "" : value;
 }
 var DEFAULT_API_URL = "https://node.chatlytics.ai";
 function apiUrl(env = process.env) {
-  return (envValue("CHATLYTICS_API_URL", env) || DEFAULT_API_URL).replace(/\/+$/, "");
+  const url = (envValue("CHATLYTICS_API_URL", env) || DEFAULT_API_URL).replace(/\/+$/, "");
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(url)) return url;
+  return (/^(localhost|127\.|\[::1\])/i.test(url) ? "http://" : "https://") + url;
+}
+
+// lib/explain.mjs
+var SETTINGS_FILE = "~/.claude/settings.json";
+var APP = "https://app.chatlytics.ai";
+var BY_CODE = {
+  bot_paused: `This bot is paused, so it neither sends nor receives. The token is right. Resume the bot at ${APP} \u2192 Bots, then try again. If that is refused, see ${APP} \u2192 Plan & billing.`,
+  bot_revoked: `This bot was removed. That can't be undone. Create a new bot at ${APP} \u2192 Bots, put its token in ${SETTINGS_FILE} and restart Claude Code.`,
+  subscription_invalid: `Nothing can be sent or received, because the Chatlytics subscription doesn't cover it right now. The token is right. The account's owner can see why at ${APP} \u2192 Plan & billing.`
+};
+var raw = (data) => typeof data === "string" ? data : JSON.stringify(data);
+var isPage = (data) => typeof data === "string" && /^\s*<(!doctype|html|\?xml)/i.test(data);
+function explainStatus(status, data, { url, kind = "CHATLYTICS_BOT_TOKEN" }) {
+  const elsewhere = `If you set CHATLYTICS_API_URL in ${SETTINGS_FILE}, remove it (the default is right for hosted Chatlytics) and restart Claude Code.`;
+  if (isPage(data)) return `HTTP ${status}: ${url} answered with a web page, not as Chatlytics does. ${elsewhere}`;
+  const code = data?.error;
+  if (status === 401) {
+    return `Chatlytics rejected the credential (HTTP 401): the token is wrong, or it was replaced. Copy it again, or rotate it, at ${APP} \u2192 Bots. Set it as ${kind} in ${SETTINGS_FILE} and restart Claude Code. Raw response: ${raw(data).slice(0, 300)}`;
+  }
+  if (status === 403) {
+    const known = Object.hasOwn(BY_CODE, code) ? BY_CODE[code] : `Chatlytics knows this token, but doesn't allow this. The raw response says why. What a bot may do is set at ${APP} \u2192 Bots.`;
+    return `HTTP 403: ${known} Raw response: ${raw(data).slice(0, 300)}`;
+  }
+  if (status === 404 && code === "not_found") return `HTTP 404: ${url} doesn't know this address. ${elsewhere} Raw response: ${raw(data).slice(0, 300)}`;
+  return `HTTP ${status}: ${raw(data)}`;
+}
+function explainNoAnswer(err, url) {
+  if (err?.cause?.code === "ERR_INVALID_URL" || err?.code === "ERR_INVALID_URL") {
+    return `Could not reach ${url}: that isn't a web address. Correct CHATLYTICS_API_URL in ${SETTINGS_FILE}, or remove it, and restart Claude Code.`;
+  }
+  const why = err?.name === "TimeoutError" || err?.name === "AbortError" ? "no answer in time" : err?.cause?.message || err?.cause?.code || err?.message || String(err);
+  return `Could not reach ${url}: ${why}. Check the internet connection${url === "https://node.chatlytics.ai" ? "" : ` and CHATLYTICS_API_URL in ${SETTINGS_FILE}`}, then try again.`;
 }
 
 // lib/listener-lock.mjs
@@ -4230,8 +4264,9 @@ var API = apiUrl();
 var CURSOR_FILE = path4.join(STATE_DIR, "poll-cursor.json");
 var RECENT_FILE = path4.join(STATE_DIR, "state.json");
 var CONTEXT_FILE = path4.join(STATE_DIR, "group-context.json");
-var NO_ROUTE_FILE = path4.join(STATE_DIR, "no-stream-route.json");
-var NO_ROUTE_REMEMBER_MS = 30 * 60 * 1e3;
+var TROUBLE_FILE = path4.join(STATE_DIR, "trouble.json");
+var TROUBLE_REMEMBER_MS = 30 * 60 * 1e3;
+var REPORT_AFTER_MS = Number(process.env.CHATLYTICS_TEST_REPORT_AFTER_MS) || 2 * 60 * 1e3;
 var owner = (process.argv[3] || "").trim();
 var cursor = (process.argv[2] || "").trim();
 if (!cursor) {
@@ -4302,7 +4337,10 @@ async function resolveName(jid) {
 }
 var formatEnvelope2 = (env) => formatEnvelope(env, resolveName);
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-var VERSION = "3.4.0";
+async function waitWithLock(ms) {
+  for (const end = Date.now() + ms; Date.now() < end && !lostLock; heartbeat()) await sleep(Math.min(6e4, end - Date.now()));
+}
+var VERSION = "3.5.0";
 var QUIET_MS = 400;
 var COALESCE_MAX_MS = 2e3;
 var DAEMON_MAX_INFLIGHT = 64;
@@ -4321,23 +4359,24 @@ function saveState(cur, dedupe) {
   } catch {
   }
 }
-function seenNoRouteRecently() {
+function knownTrouble() {
   try {
-    return Date.now() - JSON.parse(fs4.readFileSync(NO_ROUTE_FILE, "utf8")).ts < NO_ROUTE_REMEMBER_MS;
+    const t = JSON.parse(fs4.readFileSync(TROUBLE_FILE, "utf8"));
+    return Date.now() - t.ts < TROUBLE_REMEMBER_MS ? t : null;
   } catch {
-    return false;
+    return null;
   }
 }
-function rememberNoRoute() {
+function rememberTrouble(kind, more) {
   try {
     if (!fs4.existsSync(STATE_DIR)) fs4.mkdirSync(STATE_DIR, { recursive: true });
-    fs4.writeFileSync(NO_ROUTE_FILE, JSON.stringify({ ts: Date.now() }));
+    fs4.writeFileSync(TROUBLE_FILE, JSON.stringify({ kind, ts: Date.now(), ...more }));
   } catch {
   }
 }
-function forgetNoRoute() {
+function forgetTrouble() {
   try {
-    fs4.rmSync(NO_ROUTE_FILE, { force: true });
+    fs4.rmSync(TROUBLE_FILE, { force: true });
   } catch {
   }
 }
@@ -4353,6 +4392,12 @@ function writeStdout(line) {
 async function streamSession(deadline, dedupe, context, onConnected) {
   let attempt = 0;
   let supersededStreak = 0;
+  const known = knownTrouble();
+  if (known?.kind === "taken") {
+    supersededStreak = known.streak || 0;
+    await waitWithLock(Math.min(known.until || 0, deadline) - Date.now());
+  }
+  let lastOnline = Date.now();
   while (Date.now() < deadline) {
     heartbeat();
     if (lostLock) return { kind: "stopped" };
@@ -4474,11 +4519,35 @@ async function streamSession(deadline, dedupe, context, onConnected) {
     else if (outcome.connectedMs >= HEALTHY_RESET_MS) supersededStreak = 0;
     const delay = reconnectDelay(outcome, attempt, supersededStreak);
     attempt += 1;
-    await sleep(Math.min(delay, Math.max(0, deadline - Date.now())));
+    if (outcome.closeCode === CLOSE_SUPERSEDED) return { kind: "taken", until: Date.now() + delay, streak: supersededStreak };
+    if (outcome.hello) lastOnline = Date.now();
+    else if (Date.now() - lastOnline >= REPORT_AFTER_MS) {
+      return { kind: outcome.httpStatus === 409 ? "duplicate" : "offline", status: outcome.httpStatus, detail: outcome.httpStatus ? outcome.describe() : outcome.error || outcome.describe() };
+    }
+    await waitWithLock(Math.min(delay, Math.max(0, deadline - Date.now()), outcome.hello ? delay : REPORT_AFTER_MS));
   }
   return { kind: "deadline" };
 }
 var MAX_MS = 18 * 60 * 1e3;
+var STAYS_OFF = "The inbox listener has stopped and does not start again by itself: once that is fixed, restart the session or ask Claude to start the WhatsApp inbox again.";
+async function whyRefused(detail) {
+  try {
+    const r = await fetchT(`${API}/api/v1/bot/me`, 8e3);
+    if (r.status === 401 || r.status === 403) return explainStatus(r.status, await r.json().catch(() => ({})), { url: API });
+  } catch {
+  }
+  return `The stream rejected the bot token (${detail}). Verify CHATLYTICS_BOT_TOKEN, or resume the bot at https://app.chatlytics.ai.`;
+}
+function describeTrouble({ kind, status, detail }) {
+  if (kind === "taken" || kind === "duplicate") {
+    return "Another program or computer now receives this bot's messages, so they don't arrive here. Use each bot in one place: close the other one, or create a second bot. (The tool chatlytics_poll counts as another program too.) The listener tries again every few minutes.";
+  }
+  if (kind === "unavailable") {
+    return `The server has no stream route (HTTP ${status}), so no messages can be received. Is CHATLYTICS_API_URL set in ~/.claude/settings.json? Then remove it and restart Claude Code. The listener keeps trying.`;
+  }
+  if (status) return `Chatlytics doesn't accept the connection for messages right now (${detail}). The listener keeps trying.`;
+  return `No WhatsApp messages arrive at the moment. ${explainNoAnswer({ message: detail }, API)} The listener keeps trying.`;
+}
 async function main() {
   if (!TOKEN) {
     return { lines: [], cursor, count: 0, error: "CHATLYTICS_BOT_TOKEN not set" };
@@ -4489,29 +4558,22 @@ async function main() {
   const dedupe = new DedupeCache();
   dedupe.load(loadState().ids);
   const context = new GroupContext({ file: CONTEXT_FILE });
-  let noRouteError = null;
+  const failed = (error, more) => ({ lines: [], cursor, count: 0, error, ...more });
+  if (!URL.canParse(API)) return failed(`${explainNoAnswer({ code: "ERR_INVALID_URL" }, API)} ${STAYS_OFF}`);
   const onConnected = () => {
-    noRouteError = null;
-    forgetNoRoute();
+    if (knownTrouble()?.kind !== "taken") forgetTrouble();
   };
   while (Date.now() < deadline) {
     const r = await streamSession(deadline, dedupe, context, onConnected);
     if (r.kind === "delivered") return null;
     if (r.kind === "stopped") return { lines: [], cursor, count: 0, stopped: "another session listens now, or this one has ended" };
     if (r.kind === "deadline") break;
-    if (r.kind === "auth") {
-      return { lines: [], cursor, count: 0, error: `stream rejected the bot token (${r.detail}) \u2014 verify CHATLYTICS_BOT_TOKEN, or resume the bot at https://app.chatlytics.ai. The inbox listener has stopped and does not start again by itself: once that is fixed, restart the session or ask Claude to start the WhatsApp inbox again` };
-    }
-    if (r.kind === "unavailable") {
-      noRouteError = `the server has no stream route (HTTP ${r.status}), so no messages can be received`;
-      const repeat = seenNoRouteRecently();
-      rememberNoRoute();
-      if (!repeat) break;
-      heartbeat();
-      await sleep(Math.min(STREAM_FORCED_RETRY_MS, Math.max(0, deadline - Date.now())));
-    }
+    if (r.kind === "auth") return failed(`${await whyRefused(r.detail)} ${STAYS_OFF}`);
+    const known = knownTrouble()?.kind === r.kind;
+    rememberTrouble(r.kind, { until: r.until, streak: r.streak });
+    if (!known) return failed(describeTrouble(r), { retrying: true });
+    if (r.kind === "unavailable") await waitWithLock(Math.min(STREAM_FORCED_RETRY_MS, Math.max(0, deadline - Date.now())));
   }
-  if (noRouteError) return { lines: [], cursor, count: 0, error: noRouteError };
   return { lines: [], cursor, count: 0, idle: true };
 }
 try {

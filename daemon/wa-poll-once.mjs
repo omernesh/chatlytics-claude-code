@@ -27,9 +27,10 @@
  *
  * CHATLYTICS_TRANSPORT = auto (default) | stream — both mean the stream. The
  * server has retired long-poll; `longpoll` only prints a warning on stderr.
- * Transient failures back off and retry the stream. A server with no stream
- * route (404/426) prints an error result at once; if the next launch finds the
- * same, it stays up and retries, so a relaunch loop cannot spin.
+ * Transient failures back off and retry the stream. When nothing can be received for
+ * longer (no connection for REPORT_AFTER_MS, no stream route, another program took the
+ * bot's messages), it prints one error result with `retrying: true`; the next launch
+ * says nothing more about the same trouble and only retries, so a relaunch loop cannot spin.
  *
  * Run as a BACKGROUND task: when it exits with lines, the CC session is
  * re-invoked, prints `lines` verbatim (already clean — no raw envelope, no
@@ -56,6 +57,7 @@ import {
 } from '../servers/lib/stream.mjs';
 import { formatEnvelope as formatEnvelopeLine, localPart, mediaLabel } from '../servers/lib/format-envelope.mjs';
 import { apiUrl, envValue } from '../servers/lib/env.mjs';
+import { explainNoAnswer, explainStatus } from '../servers/lib/explain.mjs';
 import { STATE_DIR as DIR, isFresh, readLock, writeLock } from '../servers/lib/listener-lock.mjs';
 import { noteRecent } from '../servers/lib/recent.mjs';
 import { GroupContext, isContext } from '../servers/lib/group-context.mjs';
@@ -66,9 +68,11 @@ const API = apiUrl();
 const CURSOR_FILE = path.join(DIR, 'poll-cursor.json');
 const RECENT_FILE = path.join(DIR, 'state.json');
 const CONTEXT_FILE = path.join(DIR, 'group-context.json');
-// Present while the server has no stream route (see main()).
-const NO_ROUTE_FILE = path.join(DIR, 'no-stream-route.json');
-const NO_ROUTE_REMEMBER_MS = 30 * 60 * 1000;
+// Present while nothing can be received: what the user was told already (see main()).
+const TROUBLE_FILE = path.join(DIR, 'trouble.json');
+const TROUBLE_REMEMBER_MS = 30 * 60 * 1000;
+// A short gap in the connection is not worth a word. The variable is for the tests.
+const REPORT_AFTER_MS = Number(process.env.CHATLYTICS_TEST_REPORT_AFTER_MS) || 2 * 60 * 1000;
 const owner = (process.argv[3] || '').trim();
 
 // Resolve cursor: explicit arg wins, else the persisted cursor file, else empty.
@@ -157,11 +161,16 @@ const formatEnvelope = (env) => formatEnvelopeLine(env, resolveName);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Wait, but keep the lock fresh, and stop early when this run is over. */
+async function waitWithLock(ms) {
+  for (const end = Date.now() + ms; Date.now() < end && !lostLock; heartbeat()) await sleep(Math.min(60_000, end - Date.now()));
+}
+
 // ---------------------------------------------------------------------------
 // v3.0.0 stream path
 // ---------------------------------------------------------------------------
 
-const VERSION = '3.4.0';
+const VERSION = '3.5.0';
 // Coalesce a burst into one hand-off: print once the stream has been quiet for
 // QUIET_MS after the last new envelope (at most COALESCE_MAX_MS after the
 // first). A burst that fits the window is then handed off whole, so nothing is
@@ -185,19 +194,23 @@ function saveState(cur, dedupe) {
   } catch { /* fail-open */ }
 }
 
-function seenNoRouteRecently() {
-  try { return Date.now() - JSON.parse(fs.readFileSync(NO_ROUTE_FILE, 'utf8')).ts < NO_ROUTE_REMEMBER_MS; } catch { return false; }
+/** {kind, ts, until?} of the trouble that was reported last, or null. */
+function knownTrouble() {
+  try {
+    const t = JSON.parse(fs.readFileSync(TROUBLE_FILE, 'utf8'));
+    return Date.now() - t.ts < TROUBLE_REMEMBER_MS ? t : null;
+  } catch { return null; }
 }
 
-function rememberNoRoute() {
+function rememberTrouble(kind, more) {
   try {
     if (!fs.existsSync(DIR)) fs.mkdirSync(DIR, { recursive: true });
-    fs.writeFileSync(NO_ROUTE_FILE, JSON.stringify({ ts: Date.now() }));
+    fs.writeFileSync(TROUBLE_FILE, JSON.stringify({ kind, ts: Date.now(), ...more }));
   } catch { /* fail-open */ }
 }
 
-function forgetNoRoute() {
-  try { fs.rmSync(NO_ROUTE_FILE, { force: true }); } catch { /* fail-open */ }
+function forgetTrouble() {
+  try { fs.rmSync(TROUBLE_FILE, { force: true }); } catch { /* fail-open */ }
 }
 
 function writeStdout(line) {
@@ -209,11 +222,19 @@ function writeStdout(line) {
 /**
  * Serve the stream until something is delivered (printed), a terminal answer
  * arrives, or `deadline`. Reconnects per the §3.6 contract in between.
- * Returns {kind: 'delivered'|'stopped'|'deadline'|'unavailable'|'auth', ...}.
+ * Returns {kind: 'delivered'|'stopped'|'deadline'|'unavailable'|'auth'|'offline'|'duplicate'|'taken', ...}.
  */
 async function streamSession(deadline, dedupe, context, onConnected) {
   let attempt = 0;
   let supersededStreak = 0;
+  // Another program has the bot's messages, and the user knows. DO NOT take them back at once:
+  // the two would take them from each other all the time.
+  const known = knownTrouble();
+  if (known?.kind === 'taken') {
+    supersededStreak = known.streak || 0;
+    await waitWithLock(Math.min(known.until || 0, deadline) - Date.now());
+  }
+  let lastOnline = Date.now();   // after that wait: it isn't time without a connection
   while (Date.now() < deadline) {
     heartbeat();
     if (lostLock) return { kind: 'stopped' };
@@ -327,13 +348,40 @@ async function streamSession(deadline, dedupe, context, onConnected) {
     else if (outcome.connectedMs >= HEALTHY_RESET_MS) supersededStreak = 0;
     const delay = reconnectDelay(outcome, attempt, supersededStreak);
     attempt += 1;
-    await sleep(Math.min(delay, Math.max(0, deadline - Date.now())));
+    if (outcome.closeCode === CLOSE_SUPERSEDED) return { kind: 'taken', until: Date.now() + delay, streak: supersededStreak };
+    if (outcome.hello) lastOnline = Date.now();
+    else if (Date.now() - lastOnline >= REPORT_AFTER_MS) {
+      return { kind: outcome.httpStatus === 409 ? 'duplicate' : 'offline', status: outcome.httpStatus, detail: outcome.httpStatus ? outcome.describe() : outcome.error || outcome.describe() };
+    }
+    await waitWithLock(Math.min(delay, Math.max(0, deadline - Date.now()), outcome.hello ? delay : REPORT_AFTER_MS));
   }
   return { kind: 'deadline' };
 }
 
 // Loop ~18 min, then yield back to the CC session (idle refresh).
 const MAX_MS = 18 * 60 * 1000;
+
+const STAYS_OFF = 'The inbox listener has stopped and does not start again by itself: once that is fixed, restart the session or ask Claude to start the WhatsApp inbox again.';
+
+/** The stream only says "no". The bot's own page says why: a paused bot, for example, has the right token. */
+async function whyRefused(detail) {
+  try {
+    const r = await fetchT(`${API}/api/v1/bot/me`, 8000);
+    if (r.status === 401 || r.status === 403) return explainStatus(r.status, await r.json().catch(() => ({})), { url: API });
+  } catch { /* only what the stream said */ }
+  return `The stream rejected the bot token (${detail}). Verify CHATLYTICS_BOT_TOKEN, or resume the bot at https://app.chatlytics.ai.`;
+}
+
+function describeTrouble({ kind, status, detail }) {
+  if (kind === 'taken' || kind === 'duplicate') {
+    return 'Another program or computer now receives this bot\'s messages, so they don\'t arrive here. Use each bot in one place: close the other one, or create a second bot. (The tool chatlytics_poll counts as another program too.) The listener tries again every few minutes.';
+  }
+  if (kind === 'unavailable') {
+    return `The server has no stream route (HTTP ${status}), so no messages can be received. Is CHATLYTICS_API_URL set in ~/.claude/settings.json? Then remove it and restart Claude Code. The listener keeps trying.`;
+  }
+  if (status) return `Chatlytics doesn't accept the connection for messages right now (${detail}). The listener keeps trying.`;
+  return `No WhatsApp messages arrive at the moment. ${explainNoAnswer({ message: detail }, API)} The listener keeps trying.`;
+}
 
 async function main() {
   if (!TOKEN) {
@@ -346,28 +394,25 @@ async function main() {
   const dedupe = new DedupeCache();
   dedupe.load(loadState().ids);
   const context = new GroupContext({ file: CONTEXT_FILE });
-  let noRouteError = null;
-  const onConnected = () => { noRouteError = null; forgetNoRoute(); };
+  const failed = (error, more) => ({ lines: [], cursor, count: 0, error, ...more });
+  if (!URL.canParse(API)) return failed(`${explainNoAnswer({ code: 'ERR_INVALID_URL' }, API)} ${STAYS_OFF}`);
+  // 'taken' is not over with a connection: the other program can take the messages back, and
+  // the user knows about it. It is forgotten after TROUBLE_REMEMBER_MS without a new case.
+  const onConnected = () => { if (knownTrouble()?.kind !== 'taken') forgetTrouble(); };
   while (Date.now() < deadline) {
     const r = await streamSession(deadline, dedupe, context, onConnected);
     if (r.kind === 'delivered') return null; // already printed
     if (r.kind === 'stopped') return { lines: [], cursor, count: 0, stopped: 'another session listens now, or this one has ended' };
     if (r.kind === 'deadline') break;
-    if (r.kind === 'auth') {
-      return { lines: [], cursor, count: 0, error: `stream rejected the bot token (${r.detail}) — verify CHATLYTICS_BOT_TOKEN, or resume the bot at https://app.chatlytics.ai. The inbox listener has stopped and does not start again by itself: once that is fixed, restart the session or ask Claude to start the WhatsApp inbox again` };
-    }
-    if (r.kind === 'unavailable') {
-      noRouteError = `the server has no stream route (HTTP ${r.status}), so no messages can be received`;
-      // First time: report at once. The caller may relaunch right away, so a
-      // repeat stays up and retries until the stream returns or the deadline.
-      const repeat = seenNoRouteRecently();
-      rememberNoRoute();
-      if (!repeat) break;
-      heartbeat();
-      await sleep(Math.min(STREAM_FORCED_RETRY_MS, Math.max(0, deadline - Date.now())));
-    }
+    if (r.kind === 'auth') return failed(`${await whyRefused(r.detail)} ${STAYS_OFF}`);
+    // Told once. The caller relaunches right away, and that run stays up and retries, so
+    // that the same trouble is not reported again.
+    const known = knownTrouble()?.kind === r.kind;
+    rememberTrouble(r.kind, { until: r.until, streak: r.streak });
+    if (!known) return failed(describeTrouble(r), { retrying: true });
+    // ('taken' is waited for at the start of streamSession().)
+    if (r.kind === 'unavailable') await waitWithLock(Math.min(STREAM_FORCED_RETRY_MS, Math.max(0, deadline - Date.now())));
   }
-  if (noRouteError) return { lines: [], cursor, count: 0, error: noRouteError };
   return { lines: [], cursor, count: 0, idle: true };
 }
 

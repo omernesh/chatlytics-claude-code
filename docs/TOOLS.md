@@ -187,7 +187,7 @@ call and with nothing buffered, the socket is closed and the bot released.
 | 503 / 429 / 409 / 5xx / network / close 1013 | Back off with jitter (honouring `Retry-After`) and retry the stream. |
 | close 1012 (deploy, token rotated) | Reconnect after `reconnect.after_ms` + jitter (0 for `token_rotated`). |
 | close 4409 (superseded) | Long backoff (60 s → 300 s) + a warning: another consumer holds this bot. |
-| close 4401 / 4403, HTTP 401 / 403 | Stop; `chatlytics_poll` returns the token error. Re-checked every 300 s. |
+| close 4401 / 4403, HTTP 401 / 403 | Stop; `chatlytics_poll` says why. Re-checked every 300 s. |
 | nothing (no ping, no frame) for 75 s | Reconnect. The server pings every 30 s. |
 
 `chatlytics_health` reports the live transport under `inbound`.

@@ -102,7 +102,6 @@ fingerprint. A smoke-test assertion regression-checks this.
 
 ## Error surfaces
 
-`HTTP 401/403` responses from any tool are rewritten into an actionable
-message that names both env vars and points at
-https://app.chatlytics.ai — see
+A `401` means the token is wrong or was replaced. A `403` means the token is right and Chatlytics refuses for another
+reason; the message says which and where to change it. See
 [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) for the full failure matrix.

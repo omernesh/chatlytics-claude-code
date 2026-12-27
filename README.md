@@ -223,18 +223,27 @@ Claude to look at one: it saves the file and can read pictures, PDFs and text. I
 file that is older than a day is deleted when the next one is saved.
 
 **Does Claude ask for permission after every message?** The listener runs as a background command and is started again after
-each delivery. In auto mode nothing is asked. In manual mode, allow these two commands in `~/.claude/settings.json`:
+each delivery. In auto mode Claude Code decides by itself. In manual mode, allow these in `~/.claude/settings.json`:
 
 ```json
 {
   "permissions": {
-    "allow": ["Bash(node *wa-poll-once.bundle.mjs*)", "Bash(node *wa-media.mjs*)"]
+    "allow": [
+      "Bash(node *wa-poll-once.bundle.mjs*)",
+      "Bash(node *wa-media.mjs*)",
+      "Read(~/.claude/whatsapp-cc/**)"
+    ]
   }
 }
 ```
 
 On Windows the listener runs in PowerShell, so use `"PowerShell(node *wa-poll-once.bundle.mjs*)"` and
-`"PowerShell(node *wa-media.mjs*)"`.
+`"PowerShell(node *wa-media.mjs*)"`. The third line lets Claude open received files and look up the chat to answer. Each
+message that Claude sends is still asked about, unless you allow it when it asks.
+
+**What if the connection breaks?** The listener reconnects by itself. If nothing can be received for two minutes, Claude
+tells you once, and the listener keeps trying. If the token is refused or the bot is paused, it stops: fix that, then ask
+Claude to start the WhatsApp inbox again.
 
 ### Companion skills
 
@@ -309,6 +318,26 @@ claude plugin update chatlytics@chatlytics-claude-code
 
 Then restart Claude Code. Your token and the inbox state stay. With the npm or scripted install, run the installer again.
 
+### Back to an older version
+
+Take the full commit id (40 characters) of that version from the
+[history on GitHub](https://github.com/omernesh/chatlytics-claude-code/commits/main):
+
+```bash
+claude plugin marketplace remove chatlytics-claude-code
+```
+
+```bash
+claude plugin marketplace add omernesh/chatlytics-claude-code#<commit id>
+```
+
+```bash
+claude plugin install chatlytics@chatlytics-claude-code
+```
+
+Then restart Claude Code. Your token and the inbox state stay. It keeps that version until you do the same once more without
+`#<commit id>`. The tags `v3.26` to `v3.30` in this repository are not versions of the plugin.
+
 ## Remove
 
 ```bash
@@ -335,16 +364,18 @@ Did you use the npm or scripted install? Then run `claude mcp remove -s user cha
 |---------|--------------|-----|
 | Messages not showing | `CHATLYTICS_BOT_TOKEN` missing or wrong | Verify the token is set in `~/.claude/settings.json` and restart the session |
 | Messages not showing in a new session | The listener starts with your first message | Type anything. Then check `/list-allowlist` |
+| `Another program or computer now receives this bot's messages` | The same bot is used in two places | Close the other one, or create a second bot |
 | Two sessions open — only one shows messages | Expected behavior — single-consumer guard | The second session stands down by design; close one session |
-| `HTTP 401` | Bad, rotated, or revoked token | Rotate at app.chatlytics.ai → Bots, copy the new `sk_bot_*`, update settings, restart |
-| `HTTP 403` | Token valid but action not permitted | Check the bot's permission scope in the Chatlytics dashboard |
+| `HTTP 401` | Wrong or rotated token | Rotate at app.chatlytics.ai → Bots, copy the new `sk_bot_*`, update settings, restart |
+| `HTTP 403` | The token is right, but Chatlytics refuses: the bot is paused or was removed, the subscription doesn't cover it, or the bot may not do this | The text says which one and where to change it |
+| Text says `answered with a web page` or `doesn't know this address` | `CHATLYTICS_API_URL` points somewhere else | Remove it from `~/.claude/settings.json` (the default is right) and restart |
 | Request times out (`AbortError`) | `CHATLYTICS_API_URL` points at a dead/unroutable address | Use `https://node.chatlytics.ai` (the default) |
 | Connection refused (instant) | Wrong host or port | Verify `CHATLYTICS_API_URL`; hosted default is `https://node.chatlytics.ai` (no port) |
 | `SUPERSEDED (4409)` in the MCP log | Two consumers on one bot token (two sessions calling `chatlytics_poll`, or the inbox listener plus `chatlytics_poll`) | Keep one consumer per bot; the other backs off and stops on its own after 10 idle minutes |
 | "no stream route (HTTP 404/426)" | The server at `CHATLYTICS_API_URL` does not offer the bot stream, so nothing can be received | Check `CHATLYTICS_API_URL` (default `https://node.chatlytics.ai`). The plugin retries by itself. |
 | Warning about `CHATLYTICS_TRANSPORT=longpoll` | The server retired long-poll | Remove the setting. Messages still arrive over the bot stream. |
 | Tools missing after install | Mid-session install | Restart the Claude Code session |
-| `webhook_registered` not true | WhatsApp session disconnected | Open app.chatlytics.ai → Connections and re-scan the QR code |
+| `webhook_registered` not true | WhatsApp session disconnected | Open app.chatlytics.ai → WhatsApp numbers and re-scan the QR code |
 
 Full failure matrix: [docs/TROUBLESHOOTING.md](./docs/TROUBLESHOOTING.md).
 
