@@ -8,6 +8,12 @@ All notable changes to the Chatlytics Claude Code plugin are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A late answer to a message you wrote on your own phone no longer leaves from the bot's number.** `chatlytics_send` and
+  `chatlytics_dispatch` now tell the model to name your session. It is then refused after 15 minutes. The skills
+  already did this; a model that used only the tools could leave it out.
+
 ## [3.3.1] — 2026-12-27
 
 ### Fixed

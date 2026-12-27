@@ -133,7 +133,8 @@ describe("tools (built MCP server)", () => {
         env: envFor(newHome(), { CHATLYTICS_API_URL: fake.url, ...env }),
       }));
       const r = await client.callTool({ name, arguments: args });
-      return { failed: r.isError === true, text: r.content[0].text, requests: fake.state.httpRequests };
+      const { tools } = await client.listTools();
+      return { failed: r.isError === true, text: r.content[0].text, requests: fake.state.httpRequests, tools };
     } finally {
       await client.close();
       await fake.close();
@@ -143,6 +144,12 @@ describe("tools (built MCP server)", () => {
     const r = await call({ CHATLYTICS_BOT_TOKEN: "sk_bot_old" }, "chatlytics_login");
     assert.ok(r.failed);
     assert.match(r.text, /rejected the credential \(HTTP 401\)/);
+  });
+  it("the tools that write to a chat say when to name the owner's session", async () => {
+    const r = await call({}, "chatlytics_login");
+    for (const name of ["chatlytics_send", "chatlytics_dispatch"]) {
+      assert.match(r.tools.find((t) => t.name === name).inputSchema.properties.session.description, /trigger_source "from_me"/, name);
+    }
   });
   it("login without a token says how to get one", async () => {
     const r = await call({ CHATLYTICS_BOT_TOKEN: "${CHATLYTICS_BOT_TOKEN}" }, "chatlytics_login");
