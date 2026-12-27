@@ -4188,7 +4188,7 @@ var GroupContext = class {
     this._chats.set(id, chat);
     chat.name = cleanChatName(env.chat_name) ?? chat.name;
     const agent = agentNote(env);
-    const note = agent ? { note: `About an earlier message from ${senderOf(env)} in ${chat.name ? `"${chat.name}"` : "this group"}: ${agent}` } : {};
+    const note = agent ? { note: `from ${localPart(env.sender_jid) || "unknown"}: ${agent}` } : {};
     chat.items.push({ id: frameId ?? null, at: this._now(), line: lineOf(env, this._now()), ...note });
     let chars = chat.items.reduce((n, m) => n + m.line.length + 1, 0);
     while (chat.items.length > MAX_MESSAGES || chars > MAX_CHARS) {
@@ -4199,7 +4199,8 @@ var GroupContext = class {
   }
   /**
    * What was kept for the chat of this message, or null; it is handed over once.
-   * The server's notes about those messages go into `notes`: the text says not to act on what it holds.
+   * The server's notes about those messages (`from <number>: …`) go into `notes`: the text says not to act on what it
+   * holds. The caller says which chat they are about.
    */
   take(env, frameId, notes = []) {
     if (env.trigger_source === "from_me") return null;
@@ -4397,7 +4398,9 @@ async function streamSession(deadline, dedupe, context, onConnected) {
             called.push(f.envelope);
             const label = mediaLabel(f.envelope);
             if (label && f.envelope.message_id) media.push({ line: lines.length, what: label, message_id: f.envelope.message_id });
-            const kept = context.take(f.envelope, f.id, notes);
+            const before = [];
+            const kept = context.take(f.envelope, f.id, before);
+            notes.push(...before.map((n) => `About an earlier message in the chat of line ${lines.length}, ${n}`));
             if (kept) earlier.push(kept);
             if (f.id) dedupe.add(f.id);
           }

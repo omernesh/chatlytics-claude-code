@@ -25071,7 +25071,7 @@ var GroupContext = class {
     this._chats.set(id, chat);
     chat.name = cleanChatName(env.chat_name) ?? chat.name;
     const agent = agentNote(env);
-    const note = agent ? { note: `About an earlier message from ${senderOf(env)} in ${chat.name ? `"${chat.name}"` : "this group"}: ${agent}` } : {};
+    const note = agent ? { note: `from ${localPart(env.sender_jid) || "unknown"}: ${agent}` } : {};
     chat.items.push({ id: frameId ?? null, at: this._now(), line: lineOf(env, this._now()), ...note });
     let chars = chat.items.reduce((n, m) => n + m.line.length + 1, 0);
     while (chat.items.length > MAX_MESSAGES || chars > MAX_CHARS) {
@@ -25082,7 +25082,8 @@ var GroupContext = class {
   }
   /**
    * What was kept for the chat of this message, or null; it is handed over once.
-   * The server's notes about those messages go into `notes`: the text says not to act on what it holds.
+   * The server's notes about those messages (`from <number>: …`) go into `notes`: the text says not to act on what it
+   * holds. The caller says which chat they are about.
    */
   take(env, frameId, notes = []) {
     if (env.trigger_source === "from_me") return null;
@@ -25354,7 +25355,7 @@ var StreamInbox = class {
         const notes = [];
         const earlier = this.context.take(e.envelope, e.id, notes);
         const envelope = "rendezvous_agent" in e.envelope ? cleanAgents(e.envelope) : e.envelope;
-        envelopes.push(earlier ? { ...envelope, group_context: earlier, ...notes.length ? { group_context_notes: notes } : {} } : envelope);
+        envelopes.push(earlier ? { ...envelope, group_context: earlier, ...notes.length ? { group_context_notes: notes.map((n) => `About an earlier message in this chat, ${n}`) } : {} } : envelope);
         if (e.id) this.dedupe.add(e.id);
       }
     }

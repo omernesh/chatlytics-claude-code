@@ -253,7 +253,9 @@ async function streamSession(deadline, dedupe, context, onConnected) {
             called.push(f.envelope);
             const label = mediaLabel(f.envelope);
             if (label && f.envelope.message_id) media.push({ line: lines.length, what: label, message_id: f.envelope.message_id });
-            const kept = context.take(f.envelope, f.id, notes);
+            const before = [];
+            const kept = context.take(f.envelope, f.id, before);
+            notes.push(...before.map((n) => `About an earlier message in the chat of line ${lines.length}, ${n}`));
             if (kept) earlier.push(kept);
             if (f.id) dedupe.add(f.id);
           }

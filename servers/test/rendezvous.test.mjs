@@ -44,5 +44,6 @@ test('earlier group messages bring at most the three newest notes', () => {
   for (let i = 0; i < 9; i++) box.add({ ...group, rendezvous_agent: { ...AGENT, hint: `n${i % 5}` } }, `f${i}`);
   const notes = [];
   assert.ok(!box.take(group, 'q', notes).includes('rdv1:'));
+  assert.ok(notes.every((n) => n.startsWith('from unknown: ')), 'names the sender by number');
   assert.deepEqual(notes.map((n) => n.match(/: (n\d) id/)[1]), ['n2', 'n3', 'n4']);
 });

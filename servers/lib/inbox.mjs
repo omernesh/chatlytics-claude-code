@@ -342,7 +342,7 @@ export class StreamInbox {
         const earlier = this.context.take(e.envelope, e.id, notes);
         const envelope = 'rendezvous_agent' in e.envelope ? cleanAgents(e.envelope) : e.envelope;
         envelopes.push(earlier
-          ? { ...envelope, group_context: earlier, ...(notes.length ? { group_context_notes: notes } : {}) }
+          ? { ...envelope, group_context: earlier, ...(notes.length ? { group_context_notes: notes.map((n) => `About an earlier message in this chat, ${n}`) } : {}) }
           : envelope);
         if (e.id) this.dedupe.add(e.id);
       }
